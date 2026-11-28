@@ -16,6 +16,10 @@ permission text, are kept:
   plugin. The notice stays in the plugin subtree at wizbar/LICENSE and
   is also kept at THIRD_PARTY_LICENSES/LICENSE-MIT-michael-yong.
 
+The WizBar plugin is also distributed on its own, from wizbar/. That
+folder carries its own copies: wizbar/LICENSE-APACHE-2.0, wizbar/NOTICE,
+wizbar/LICENSE and wizbar/THIRD_PARTY_LICENSES/LICENSE-MIT-sawyer-hood.
+
 Those MIT terms continue to apply to the portions derived from those
 upstream works. This NOTICE is informational and does not change the
 Apache License terms for new OpenWiz contributions.
