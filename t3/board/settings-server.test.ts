@@ -174,6 +174,25 @@ test("Ask sends exact words to the sole pinned Wiz thread and reports an unconfi
   assert.equal(await f.saved(), f.original);
 });
 
+test("Ask delivers to colon-delimited T3 thread ids and refuses flag-like ids", async (t) => {
+  const f = await fixture(t);
+  const token = await f.pageToken();
+  const colonId = "mcp:launch:syn-wiz";
+  await writeFile(join(f.home, "threads"), JSON.stringify([{ threadId: colonId, title: "Wiz", pinned: true }]));
+  const sent = await f.call(routes.askWiz.path, "POST", { words: "Synthetic check." }, token);
+  assert.equal(sent.status, 200);
+  assert.deepEqual(JSON.parse(sent.text), { kind: "sent", message: "Sent to Wiz" });
+  assert.deepEqual(await f.calls(), [
+    { args: ["thread", "list", "--project", f.home, "--json"], input: null },
+    { args: ["thread", "send", colonId, "-", "--json"], input: "Synthetic check." },
+  ]);
+  for (const badId of ["-bad-flag", "mcp:bad id", "mcp:bad\nid"]) {
+    await writeFile(join(f.home, "threads"), JSON.stringify([{ threadId: badId, title: "Wiz", pinned: true }]));
+    assert.equal((await f.call(routes.askWiz.path, "POST", { words: "Synthetic check." }, token)).status, 503);
+  }
+  assert.equal((await f.calls()).filter(({ args }) => args[1] === "send").length, 1);
+});
+
 test("a failed read and a refused write keep the original settings for a safe retry", async (t) => {
   const f = await fixture(t);
   const token = await f.pageToken();

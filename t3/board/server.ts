@@ -306,7 +306,7 @@ async function sendToWiz(home: string, words: string): Promise<SettingsReply> {
   const candidates = list.code === 0 && Array.isArray(list.body)
     ? list.body.filter((row: unknown) => record(row) && row.title === "Wiz" && row.pinned === true) : [];
   const thread = candidates.length === 1 ? candidates[0].threadId : null;
-  if (typeof thread !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(thread)) {
+  if (typeof thread !== "string" || !/^[a-z0-9][a-z0-9_.:%-]*$/i.test(thread)) {
     return unavailableSettings("The home project needs one pinned Wiz thread.");
   }
   const sent = await commandAnswer("t3", ["thread", "send", thread, "-", "--json"], home, words);
