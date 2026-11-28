@@ -67,10 +67,94 @@ function runProducer(args: readonly string[]): Promise<boolean> {
   });
 }
 
+const usageUnavailable = { status: "unavailable", reason: "probe-failed" };
+const usageReasons = new Map<unknown, string>([
+  ["no-usage-command", "the driver has no usage command"],
+  ["no-meter", "this harness has no meter command"],
+  ["probe-failed", "probe failed"],
+  ["driver-off", "driver off"],
+]);
+const usageUnits = ["seconds", "credits", "dollars"];
+const usagePrivateText = /[@\u0000-\u001f\u007f]|(?:^|[^A-Za-z0-9])(?:acct|org|usr|mch|prj|proj|thr|auto)_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|glpat-|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN|[A-Za-z0-9+=_-]{40,}/;
+
+function usageObject(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && required.every((key) => Object.hasOwn(value, key))
+    && Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
+}
+
+function usageText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !usagePrivateText.test(value);
+}
+
+function usageTime(value: unknown): boolean {
+  return typeof value === "string" && value.length === 20
+    && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\dZ$/.test(value);
+}
+
+function usageNumber(value: unknown, max = Infinity): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max;
+}
+
+function usageLane(lane: unknown, seen: Set<string>): boolean {
+  if (!usageObject(lane, ["lane", "label", "driver", "source", "status", "windows", "checked_at"],
+    ["reason", "message", "left", "target", "margin", "pace"])) return false;
+  const { lane: id, label, driver, source, status, windows, checked_at, reason, message, left, target, margin, pace } = lane;
+  if (!usageText(id) || id.length > 120 || !/^[a-z0-9]+(?:-[a-z0-9]+)*:[A-Za-z0-9._-]+:[A-Za-z0-9_-]{1,32}$/.test(id)
+    || !usageText(driver) || driver.length > 40 || id.split(":")[0] !== driver || seen.has(id)
+    || !usageText(label) || !usageText(source) || !usageTime(checked_at)
+    || !Array.isArray(windows) || typeof status !== "string" || !["signed-in", "signed-out", "unavailable"].includes(status)
+    || (windows.length > 0) !== (status === "signed-in")) return false;
+
+  const labels = new Set<string>();
+  for (const window of windows as unknown[]) {
+    if (!usageObject(window, ["label", "used_percent", "resets_at"]) || !usageText(window.label)
+      || labels.has(window.label) || !usageNumber(window.used_percent, 100)
+      || (window.resets_at !== null && !usageTime(window.resets_at))) return false;
+    labels.add(window.label);
+  }
+
+  if (status === "unavailable") {
+    if (!usageReasons.has(reason) || (message !== undefined && message !== usageReasons.get(reason))) return false;
+  } else if (reason !== undefined || message !== undefined) return false;
+  if (left !== undefined && (status !== "signed-in" || id.split(":")[1] !== "plan"
+    || !usageObject(left, ["amount", "unit"]) || !usageNumber(left.amount)
+    || typeof left.unit !== "string" || !usageUnits.includes(left.unit))) return false;
+  if (target !== undefined) {
+    if (!usageObject(target, ["amount", "unit", "by"]) || typeof target.unit !== "string"
+      || !["percent", ...usageUnits].includes(target.unit)
+      || !usageNumber(target.amount, target.unit === "percent" ? 100 : Infinity) || target.amount === 0
+      || !usageTime(target.by) || !usageNumber(margin)) return false;
+  } else if (margin !== undefined) return false;
+  if (pace !== undefined && (status !== "signed-in" || target === undefined || typeof pace !== "string"
+    || !["on pace", "ahead", "behind"].includes(pace))) return false;
+
+  seen.add(id);
+  return true;
+}
+
+function probeUsage(home: string): Promise<Record<string, unknown> | null> {
+  return new Promise((done) => {
+    execFile("openwiz", ["usage", "--json"], { cwd: home, timeout: 2000, killSignal: "SIGKILL" }, (error, stdout) => {
+      if (error) return done(null);
+      try {
+        const answer: unknown = JSON.parse(stdout);
+        const seen = new Set<string>();
+        done(usageObject(answer, ["schema", "lanes"]) && answer.schema === "openwiz.usage.v1"
+          && Array.isArray(answer.lanes) && answer.lanes.every((lane) => usageLane(lane, seen)) ? answer : null);
+      } catch {
+        done(null);
+      }
+    });
+  });
+}
+
 export class BoardState {
   readonly options: Options;
   private timer?: NodeJS.Timeout;
   private producing = false;
+  private usageProbe?: Promise<Record<string, unknown> | null>;
+  private usageExpires = 0;
   lastProducer: { ok: boolean; at: number } | null = null;
   constructor(options: Options) {
     this.options = options;
@@ -91,6 +175,16 @@ export class BoardState {
 
   note(): string | null {
     return this.lastProducer && !this.lastProducer.ok ? "The specs producer failed. The board is using the last files it can read." : null;
+  }
+
+  readUsage(): Promise<Record<string, unknown> | null> {
+    if (!this.usageProbe || performance.now() >= this.usageExpires) {
+      this.usageExpires = Infinity;
+      this.usageProbe = probeUsage(this.options.home).finally(() => {
+        this.usageExpires = performance.now() + this.options.refresh * 1000;
+      });
+    }
+    return this.usageProbe;
   }
 
   async board(now = Date.now()): Promise<Board> {
@@ -131,6 +225,10 @@ export function serve(state: BoardState): Server {
         const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'`;
         const page = renderPage(await state.board(), { refreshSeconds: state.options.refresh, nonce, note: state.note(), pins: state.options.pins });
         return send(200, "text/html", page, { "content-security-policy": csp });
+      }
+      if (path === "/api/usage") {
+        const reading = await state.readUsage();
+        return send(reading ? 200 : 503, "application/json", JSON.stringify(reading ?? usageUnavailable) + "\n");
       }
       if (path === "/board") return send(200, "text/html", renderBoard(await state.board(), { note: state.note(), pins: state.options.pins }));
       if (path === "/board.json") return send(200, "application/json", `${JSON.stringify({ ...(await state.board()), producer: state.lastProducer }, null, 2)}\n`);
