@@ -513,3 +513,98 @@ test("atomic write failure preserves previous states.v1.json and leaves no temp 
     assert.deepEqual(await fs.readdir(destDir), ["states.v1.json"]);
   });
 });
+
+test("unreadable secondary pr-repo settings fail closed in unavailable instead of inventing ready tickets", async () => {
+  await withSandbox(async (dir) => {
+    const responses = {
+      "repos/example/forge": ok({ default_branch: "main" }),
+      "repos/example/forge/contents/docs/agents/fleet.md?ref=main": ok(fleetMd()),
+      "repos/example/forge/issues?state=all&labels=spec&per_page=100": ok([
+        { number: 9001, title: "0.2.0 spec: synthetic", state: "open", closed_at: null, milestone: { title: "0.2.0" } },
+      ]),
+      "repos/example/forge/pulls?state=all&per_page=100": ok([]),
+      "repos/example/other": { status: 0, headers: "HTTP/1.1 500 Internal Server Error", body: { message: "err" } },
+      "repos/example/forge/issues/9001/comments?per_page=100": ok([]),
+      "repos/example/forge/issues/9001/sub_issues?per_page=100": ok([
+        {
+          number: 9101,
+          title: "Ticket whose PR lives in secondary repo",
+          state: "open",
+          state_reason: null,
+          closed_at: null,
+          milestone: { title: "0.2.0" },
+          labels: [{ name: "ready-for-agent" }],
+          body: "## Links\n\nnone\n",
+        },
+      ]),
+      "repos/example/forge/issues/9101/dependencies/blocked_by?per_page=100": ok([]),
+      "repos/example/forge/issues/9101/comments?per_page=100": ok([]),
+      "repos/example/forge/issues/9101/events?per_page=100": ok([]),
+    };
+    const { scriptPath } = await writeFakeGh(dir, responses);
+    const snapshot = await produceStates({
+      home: dir,
+      repo: "example/forge",
+      prRepos: ["example/other"],
+      version: "0.2.0",
+      budget: 20,
+      gh: scriptPath,
+      now: () => "2030-01-03T13:00:00Z",
+    });
+    assertValidSnapshot(snapshot);
+    assert.equal(snapshot.tickets.length, 0);
+    assert.ok(snapshot.unavailable.some((u) => u.kind === "ticket" && u.ref === "9101"));
+    assert.ok(snapshot.unavailable.some((u) => u.kind === "snapshot" && u.ref === "*"));
+  });
+});
+
+test("multiple open closing PRs with a failing check-runs read report unavailable instead of crashing", async () => {
+  await withSandbox(async (dir) => {
+    const head1 = "a".repeat(40);
+    const head2 = "b".repeat(40);
+    const responses = {
+      "repos/example/forge": ok({ default_branch: "main" }),
+      "repos/example/forge/contents/docs/agents/fleet.md?ref=main": ok(fleetMd()),
+      "repos/example/forge/issues?state=all&labels=spec&per_page=100": ok([
+        { number: 9001, title: "0.2.0 spec: synthetic", state: "open", closed_at: null, milestone: { title: "0.2.0" } },
+      ]),
+      "repos/example/forge/pulls?state=all&per_page=100": ok([
+        { number: 9201, state: "open", draft: false, merged_at: null, closed_at: null, body: "Closes #9101", head: { sha: head1, ref: "b1" }, base: { ref: "main" } },
+        { number: 9202, state: "open", draft: false, merged_at: null, closed_at: null, body: "Closes #9101", head: { sha: head2, ref: "b2" }, base: { ref: "main" } },
+      ]),
+      "repos/example/forge/issues/9001/comments?per_page=100": ok([]),
+      "repos/example/forge/issues/9001/sub_issues?per_page=100": ok([
+        {
+          number: 9101,
+          title: "Dual PR ticket",
+          state: "open",
+          state_reason: null,
+          closed_at: null,
+          milestone: { title: "0.2.0" },
+          labels: [],
+          body: "## Links\n\nnone\n",
+        },
+      ]),
+      "repos/example/forge/issues/9101/dependencies/blocked_by?per_page=100": ok([]),
+      "repos/example/forge/issues/9101/comments?per_page=100": ok([]),
+      "repos/example/forge/issues/9201/comments?per_page=100": ok([]),
+      "repos/example/forge/issues/9202/comments?per_page=100": ok([]),
+      [`repos/example/forge/commits/${head1}/check-runs?per_page=100`]: { status: 0, headers: "HTTP/1.1 500 Internal Server Error", body: { message: "err" } },
+      [`repos/example/forge/commits/${head2}/check-runs?per_page=100`]: ok({
+        check_runs: [{ id: 1005, name: "ci", status: "completed", conclusion: "success", completed_at: "2030-01-03T11:00:00Z" }],
+      }),
+    };
+    const { scriptPath } = await writeFakeGh(dir, responses);
+    const snapshot = await produceStates({
+      home: dir,
+      repo: "example/forge",
+      version: "0.2.0",
+      budget: 30,
+      gh: scriptPath,
+      now: () => "2030-01-03T13:00:00Z",
+    });
+    assertValidSnapshot(snapshot);
+    assert.equal(snapshot.tickets.length, 0);
+    assert.ok(snapshot.unavailable.some((u) => u.kind === "ticket" && u.ref === "9101"));
+  });
+});
