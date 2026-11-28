@@ -5,7 +5,9 @@
 
 # WizPlugins
 
-**Cloudroom plugins for watching an [OpenWiz](https://github.com/openwizdev/OpenWiz) factory.** Optional: OpenWiz 0.1.0 needs no plugin, and these work only in Cloudroom.
+Part of [OpenWiz](https://openwiz.dev), the open source agent factory.
+
+Optional tools for watching an [OpenWiz](https://github.com/openwizdev/OpenWiz) factory. WizBar runs as a Cloudroom sidebar plugin. The [T3 Code board](t3/README.md) opens in T3's Browser panel.
 
 **Status:** one plugin, [WizBar](wizbar/README.md). [0.7.0](https://github.com/openwizdev/WizPlugins/releases/tag/wizbar/v0.7.0) is the latest release, and the marketplace listing uses `^0.7.0`. The source on `main` also includes sidebar polish that is not in that release.
 

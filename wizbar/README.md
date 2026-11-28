@@ -227,13 +227,14 @@ The matrix status idea is credited to Conductor's workspace status matrix
 
 ## What v0.3 added
 
-- **Cards.** On main the card has two lines: title, status and age, then the
-  details, including a child count when nonzero. A pull request from the host
-  is a link. With no host issue field, WizBar shows the issue number as text
-  when it can parse it from a `room/<N>-…` branch. The branch (or machine name
-  with no branch) shows on hover or keyboard focus. Model and effort appear
-  when known, as described above. Cloud rows currently carry no branch or pull request
-  in the observed host data, so they show no link.
+- **Cards.** v0.3 added issue numbers, pull request links and child counts.
+  On `main`, cards show the title, status and age on one line and the details
+  on a second line. WizBar reads the pull request from the host's sidebar
+  state and displays a link when available. It reads the issue number from a
+  `room/<N>-…` branch. An issue number on its own is plain text. Child counts
+  appear when nonzero. The branch, or the machine name when there is no branch,
+  appears on hover or keyboard focus. The details include model and effort
+  when available.
 - **Children.** Hover or focus the child count to list the children with
   status, title and age, in spawn order; click one to open it, or open the
   parent. In the thread header, the parent's children chip is off by default
@@ -277,8 +278,8 @@ room-cli plugin install .
 room-cli plugin list
 ```
 
-Developers: `npm run test:browser` runs the running card's Chromium regression,
-as CI does. It uses Chrome or Chromium when available (or `CHROMIUM_PATH`) and
+Developers can run `npm run test:browser` to run the running card's Chromium
+regression and the footer card tests, as CI does. It uses Chrome or Chromium when available (or `CHROMIUM_PATH`) and
 skips with a message otherwise unless `WIZBAR_REQUIRE_BROWSER=1` is set
 (as in CI). `WIZBAR_BROWSER_EVIDENCE=1` saves screenshots under
 `docs/evidence/wizbar-0-7/r1/`.
@@ -370,9 +371,12 @@ failure never hides the others, and gives exit 1.
   thread to the active list, where Yours applies its usual rules;
   `unmute` undoes it. See the
   [mute contract](contracts/mute.v1.md).
-- `pin` and `unpin` print `{"results":[{"threadId","ok":true,"pinned":true}]}` for a pin,
-  or `"pinned":false` for an unpin. Pinning a pinned thread, or unpinning an
-  unpinned one, succeeds and changes nothing.
+- `pin` and `unpin` report the resulting `pinned` boolean for each successful
+  thread. For example, a successful `unpin --json` returns
+  `{"results":[{"threadId":"example-thread","ok":true,"pinned":false}]}`.
+  A successful `pin` returns the same shape with `pinned` set to `true`.
+  Pinning a pinned thread, or unpinning an unpinned one, succeeds and changes
+  nothing.
 
 **`move`** takes one pinned thread and one position and prints
 `{"results":[{"threadId","ok":true,"pinned":true,"pinnedOrder":[…]}]}`, the
@@ -395,7 +399,7 @@ host gives none). `unseen` reports unmatched GitHub agents separately. For
 example, with one running child, one waiting thread and no agents file:
 
 ```json
-{"version":2,"status":"ready","running":{"total":1,"topLevel":0,"children":1,"cloud":1,"local":0,"unknown":0},"waitingOnYou":1,"finishedToday":{"source":"none","count":null},"window":{"timeZone":"UTC","start":1795046400000,"end":1795132800000},"coverage":{"scope":"observable-sidebar","subagents":"not-counted","unseen":"possible"},"harness":[{"providerId":"sample-harness","count":1}],"threads":[{"id":"thr_v4_example","title":"Builder · SP-2: Example work","providerId":"sample-harness","matrix":"working","spec":"example/sample-plans#501","shortName":"Example spec","model":null,"effort":null}],"states":{"awake":1,"starting":0,"asleep":1,"needsYou":1,"awakeByHarness":[{"providerId":"sample-harness","count":1}]},"unseen":{"status":"unavailable","count":null,"agents":[]}}
+{"version":2,"status":"ready","running":{"total":1,"topLevel":0,"children":1,"cloud":1,"local":0,"unknown":0},"waitingOnYou":1,"finishedToday":{"source":"none","count":null},"window":{"timeZone":"UTC","start":1795046400000,"end":1795132800000},"coverage":{"scope":"observable-sidebar","subagents":"not-counted","unseen":"possible"},"harness":[{"providerId":"sample-harness","count":1}],"threads":[{"id":"example-thread","title":"Builder · SP-2: Example work","providerId":"sample-harness","matrix":"working","spec":"example/sample-plans#501","shortName":"Example spec","model":null,"effort":null}],"states":{"awake":1,"starting":0,"asleep":1,"needsYou":1,"awakeByHarness":[{"providerId":"sample-harness","count":1}]},"unseen":{"status":"unavailable","count":null,"agents":[]}}
 ```
 
 `window` is today in the server's time zone. A thread names a spec only when
@@ -426,8 +430,8 @@ each item adds the host's raw answer and any context fallback model.
 The values above are examples. The original JSON shapes and error codes are in
 [section 7 of the v0.3 contract](contracts/sidebar-v3.v1.md#7-cli) and
 [section 8 of the v0.4 contract](contracts/specs-section.v1.md#8-cli). The [v0.3 live check](https://github.com/openwizdev/WizPlugins/issues/9#issuecomment-6843809613)
-covered the CLI and running count on the PC. It does not prove the current card
-and commands on a real host.
+covered the CLI and running count in v0.3. The current card and commands still
+need a live check.
 
 ### Host-owned row-menu items
 
