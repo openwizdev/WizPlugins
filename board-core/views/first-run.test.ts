@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -24,7 +25,7 @@ const timing = {
 };
 
 function state(t: { after: (callback: () => void) => void }) {
-  const root = mkdtempSync(join(tmpdir(), "first-run-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "first-run-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const folder = join(root, "first-ten");
   mkdirSync(folder, { mode: 0o700 });
@@ -58,4 +59,73 @@ test("missing and incomplete reads stay unavailable and a retry preserves the re
   chmodSync(file, 0o644);
   assert.match(render(), /First run unavailable/);
   assert.equal(readFileSync(file, "utf8"), snapshot);
+});
+
+test("an unverified GitHub source cannot light a PR event or stop the clock", (t) => {
+  const { root, file } = state(t);
+  writeFileSync(file, JSON.stringify({
+    ...timing,
+    steps: {
+      ...timing.steps,
+      first_pull_request_opened: { source: "github_created_at", elapsed_ms: 400000 },
+      first_pull_request_merged: { source: "github_merged_at", total_ms: 599999 },
+    },
+  }), { mode: 0o600 });
+  const html = renderPage(firstRunView, readFirstRun(root, start + 700000));
+  assert.match(html, /11:40<\/strong> \/ 10:00/);
+  assert.match(html, /data-state="waiting"><h3>Pull request opened<span>Waiting<\/span>/);
+  assert.match(html, /data-state="waiting"><h3>Pull request merged<span>Waiting<\/span>/);
+  assert.doesNotMatch(html, /6:40|9:59/);
+});
+
+test("the reader rejects invalid timing shapes and unsafe source paths", (t) => {
+  const { root, file } = state(t);
+  const snapshot = JSON.stringify(timing);
+  const invalid = [
+    snapshot.replace('"kind":"timing"', '"kind":"receipt"'),
+    snapshot.replace('"elapsed_ms":45000', '"elapsed_ms":45000,"elapsed_ms":45000'),
+    snapshot.replace('"elapsed_ms":90000', '"elapsed_ms":1'),
+    snapshot.replace('"setup_done"', '"unknown_step"'),
+    snapshot.replace('"kind":"timing"', '"kind":"timing","repository":"example/demo"'),
+  ];
+  for (const raw of invalid) {
+    writeFileSync(file, raw, { mode: 0o600 });
+    assert.equal(readFirstRun(root, start).status, "unavailable");
+  }
+  const real = file + ".source";
+  writeFileSync(real, snapshot, { mode: 0o600 });
+  rmSync(file);
+  symlinkSync(real, file);
+  assert.equal(readFirstRun(root, start).status, "unavailable");
+  rmSync(file);
+  renameSync(real, file);
+  assert.equal(readFirstRun(root, start).status, "ready");
+  mkdirSync(join(root, ".git"));
+  assert.equal(readFirstRun(root, start).status, "unavailable");
+  assert.equal(readFileSync(file, "utf8"), snapshot);
+});
+
+test("First run fits the phone and desktop board in both themes", { skip: !process.env.FIRST_RUN_SCREENSHOTS }, async (t) => {
+  const { root, file } = state(t);
+  writeFileSync(file, JSON.stringify(timing), { mode: 0o600 });
+  const html = renderPage(firstRunView, readFirstRun(root, start + 300000));
+  const require = createRequire(new URL("../../wizbar/package.json", import.meta.url));
+  const { chromium } = require("playwright-core") as typeof import("../../wizbar/node_modules/playwright-core/index.js");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const evidence = mkdtempSync(join(process.env.FIRST_RUN_SCREENSHOTS!, "first-run-"));
+  for (const colorScheme of ["light", "dark"] as const) {
+    for (const width of [390, 1440]) {
+      const page = await browser.newPage({ viewport: { width, height: 840 }, colorScheme });
+      try {
+        await page.setContent(html);
+        await page.keyboard.press("Tab");
+        assert.equal(await page.locator(".rail .tab").evaluate((tab) => tab === tab.ownerDocument.activeElement), true);
+        assert.equal(await page.locator("body").evaluate((body) => body.scrollWidth), width);
+        await page.screenshot({ path: join(evidence, `${colorScheme}-${width}.png`), fullPage: true });
+      } finally {
+        await page.close();
+      }
+    }
+  }
 });
