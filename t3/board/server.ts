@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { buildBoard, pickSpecs, readAgents, type Board, type FileRead } from "./board.ts";
 import { parsePin, type Pin } from "./rail.ts";
 import { renderBoard, renderPage } from "./render.ts";
+import {
+  SETTINGS_CLI_SCHEMA, SETTINGS_PAGE_TOKEN_HEADER, SETTINGS_ROUTES,
+  type SettingsAskAnswer, type SettingsReadAnswer, type SettingsRoute, type SettingsWriteAnswer,
+  type SettingsChangedAnswer, type SettingsKey, type SettingsRefusedAnswer, type SettingsShowAnswer,
+} from "./settings-api.ts";
 
 export interface Options {
   home: string; port: number; repos: string[]; every: number; producer: string; producerArgs: string[];
@@ -208,23 +214,175 @@ export class BoardState {
   }
 }
 
+type SettingsReply = { status: number; answer: SettingsReadAnswer | SettingsWriteAnswer | SettingsAskAnswer };
+
+function unavailableSettings(reason: string, status = 503): SettingsReply {
+  return { status, answer: { kind: "unavailable", reason } };
+}
+
+function refuseSettings(reason: string, status: number): SettingsReply {
+  return { status, answer: { schema: SETTINGS_CLI_SCHEMA, kind: "refused", reason } };
+}
+
+function pageTag(key: Buffer, pageId: string): Buffer {
+  return createHmac("sha256", key).update(pageId).digest();
+}
+
+function hasPageToken(key: Buffer, token: unknown): boolean {
+  return typeof token === "string" && token.length === 97 && /^[a-f0-9]{32}\.[a-f0-9]{64}$/.test(token)
+    && timingSafeEqual(Buffer.from(token.slice(33), "hex"), pageTag(key, token.slice(0, 32)));
+}
+
+function commandAnswer(executable: "openwiz" | "t3", args: string[], cwd: string, input?: string):
+  Promise<{ code: number | null; body: unknown }> {
+  return new Promise((done) => {
+    const child = execFile(executable, args, { cwd, timeout: 10_000, killSignal: "SIGKILL" }, (error, stdout) => {
+      const code = error ? (typeof error.code === "number" ? error.code : null) : 0;
+      try {
+        done({ code, body: JSON.parse(stdout) });
+      } catch {
+        done({ code, body: null });
+      }
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const keyFields = ["store", "entry", "opt_in", "on", "set_at"];
+const keyStores: ReadonlySet<string> = new Set<SettingsKey["store"]>([
+  "token-service-key", "boat-env", "macos-keychain", "linux-secret-service", "env-file", "cloudroom-secret",
+]);
+
+function keyMetadata(keys: unknown, projected: boolean): boolean {
+  if (!record(keys)) return false;
+  const fields = projected ? [...keyFields, "last_used_at"] : keyFields;
+  return Object.values(keys).every((key) => usageObject(key, fields)
+    && typeof key.store === "string" && keyStores.has(key.store) && typeof key.entry === "string"
+    && typeof key.opt_in === "boolean" && typeof key.on === "boolean"
+    && (key.set_at === null || typeof key.set_at === "string")
+    && (!projected || typeof key.last_used_at === "string"));
+}
+
+function showAnswer(value: unknown): value is SettingsShowAnswer {
+  if (!usageObject(value, ["schema", "kind", "settings"]) || value.schema !== SETTINGS_CLI_SCHEMA
+    || value.kind !== "show" || !record(value.settings) || !keyMetadata(value.settings.keys, true)) return false;
+  const history = value.settings.history;
+  return history === undefined || (Array.isArray(history) && history.every((prior: unknown) =>
+    record(prior) && keyMetadata(prior.keys, false)));
+}
+
+function changedAnswer(value: unknown): value is SettingsChangedAnswer {
+  return usageObject(value, ["schema", "kind", "version", "changes"]) && value.schema === SETTINGS_CLI_SCHEMA
+    && value.kind === "changed" && typeof value.version === "number" && Number.isSafeInteger(value.version)
+    && value.version > 0 && Array.isArray(value.changes)
+    && value.changes.every((entry: unknown) => usageObject(entry, ["path", "old", "new"]) && usageText(entry.path));
+}
+
+function refusedAnswer(value: unknown): value is SettingsRefusedAnswer {
+  return usageObject(value, ["schema", "kind", "reason"]) && value.schema === SETTINGS_CLI_SCHEMA
+    && value.kind === "refused" && usageText(value.reason) && !/[\u0085\u2028\u2029]/.test(value.reason);
+}
+
+async function runSettings(home: string, args: string[]): Promise<SettingsReply> {
+  const { code, body } = await commandAnswer("openwiz", ["settings", ...args, "--json"], home);
+  if (args[0] === "show") {
+    if (code === 0 && showAnswer(body)) return { status: 200, answer: body };
+  } else {
+    if (code === 0 && changedAnswer(body)) return { status: 200, answer: body };
+    if (code === 5 && refusedAnswer(body)) return { status: 422, answer: body };
+  }
+  if (code === 3 && usageObject(body, ["schema", "kind"]) && body.schema === SETTINGS_CLI_SCHEMA
+    && body.kind === "missing") return unavailableSettings("Settings file is missing.");
+  return unavailableSettings(args[0] === "show" ? "Settings file could not be read." : "Settings change could not be confirmed.");
+}
+
+async function sendToWiz(home: string, words: string): Promise<SettingsReply> {
+  const list = await commandAnswer("t3", ["thread", "list", "--project", home, "--json"], home);
+  const candidates = list.code === 0 && Array.isArray(list.body)
+    ? list.body.filter((row: unknown) => record(row) && row.title === "Wiz" && row.pinned === true) : [];
+  const thread = candidates.length === 1 ? candidates[0].threadId : null;
+  if (typeof thread !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(thread)) {
+    return unavailableSettings("The home project needs one pinned Wiz thread.");
+  }
+  const sent = await commandAnswer("t3", ["thread", "send", thread, "-", "--json"], home, words);
+  if (sent.code !== 0 || !record(sent.body) || sent.body.threadId !== thread
+    || typeof sent.body.messageId !== "string" || !sent.body.messageId
+    || typeof sent.body.runId !== "string" || !sent.body.runId
+    || typeof sent.body.delivery !== "string" || !["started", "queued", "steered", "restarted"].includes(sent.body.delivery)) {
+    return unavailableSettings("Message delivery to Wiz could not be confirmed.");
+  }
+  return { status: 200, answer: { kind: "sent", message: "Sent to Wiz" } };
+}
+
+function representableJson(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+  if (Array.isArray(value)) return value.every(representableJson);
+  return !record(value) || Object.values(value).every(representableJson);
+}
+
+async function settingsRoute(route: SettingsRoute, request: IncomingMessage, home: string, tokenKey: Buffer): Promise<SettingsReply> {
+  if (request.method !== route.method) return unavailableSettings("Settings route method not allowed.", 405);
+  if (request.socket.remoteAddress !== "127.0.0.1"
+    || (route.needsPageToken && !hasPageToken(tokenKey, request.headers[SETTINGS_PAGE_TOKEN_HEADER]))) {
+    return refuseSettings("A valid page token from 127.0.0.1 is required.", 403);
+  }
+  if (route === SETTINGS_ROUTES.read) return runSettings(home, ["show"]);
+  let body: unknown;
+  try {
+    const input = await text(request);
+    body = input === "" ? {} : JSON.parse(input);
+  } catch {
+    return refuseSettings("Invalid Settings request.", 400);
+  }
+  const by = ["--by", "settings tab"];
+  if (route === SETTINGS_ROUTES.set && usageObject(body, ["path", "value"])
+    && typeof body.path === "string" && body.path.trim() && !body.path.startsWith("-")
+    && !body.path.includes("\0") && representableJson(body.value)) {
+    return runSettings(home, ["set", body.path, JSON.stringify(body.value), ...by]);
+  }
+  if (route === SETTINGS_ROUTES.undo && usageObject(body, [], ["n"])) {
+    if (!Object.hasOwn(body, "n")) return runSettings(home, ["undo", ...by]);
+    if (typeof body.n === "number" && Number.isSafeInteger(body.n) && body.n > 0) {
+      return runSettings(home, ["undo", String(body.n), ...by]);
+    }
+  }
+  if (route === SETTINGS_ROUTES.askWiz && usageObject(body, ["words"])
+    && typeof body.words === "string" && body.words.trim()) return sendToWiz(home, body.words);
+  return refuseSettings("Invalid Settings request.", 400);
+}
+
 const localHost = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
 
 export function serve(state: BoardState): Server {
+  const tokenKey = randomBytes(32);
   return createServer(async (request, response) => {
     const send = (status: number, type: string, body: string, extra: Record<string, string> = {}) => {
       response.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra });
       response.end(body);
     };
     if (!localHost.test(request.headers.host ?? "")) return send(403, "text/plain", "WizBar answers only on 127.0.0.1 or localhost.\n");
-    if (request.method !== "GET") return send(405, "text/plain", "GET only.\n", { allow: "GET" });
     try {
       const path = new URL(request.url ?? "/", "http://localhost").pathname;
+      const route = Object.values(SETTINGS_ROUTES).find((candidate) => candidate.path === path);
+      if (route) {
+        const reply = await settingsRoute(route, request, state.options.home, tokenKey);
+        return send(reply.status, "application/json", JSON.stringify(reply.answer) + "\n",
+          reply.status === 405 ? { allow: route.method } : {});
+      }
+      if (request.method !== "GET") return send(405, "text/plain", "GET only.\n", { allow: "GET" });
       if (path === "/") {
         const nonce = randomBytes(16).toString("base64");
         const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'`;
         const page = renderPage(await state.board(), { refreshSeconds: state.options.refresh, nonce, note: state.note(), pins: state.options.pins });
-        return send(200, "text/html", page, { "content-security-policy": csp });
+        const pageId = randomBytes(16).toString("hex");
+        const token = `${pageId}.${pageTag(tokenKey, pageId).toString("hex")}`;
+        return send(200, "text/html", page.replace("</head>", `<meta name="openwiz-page-token" content="${token}"></head>`),
+          { "content-security-policy": csp });
       }
       if (path === "/api/usage") {
         const reading = await state.readUsage();
