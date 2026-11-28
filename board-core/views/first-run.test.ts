@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { renderPage } from "../rail.ts";
+import { createRail, renderPage } from "../rail.ts";
 import { firstRunView, readFirstRun } from "./first-run.ts";
 
 const start = 1800000000000;
@@ -61,21 +61,68 @@ test("missing and incomplete reads stay unavailable and a retry preserves the re
   assert.equal(readFileSync(file, "utf8"), snapshot);
 });
 
-test("an unverified GitHub source cannot light a PR event or stop the clock", (t) => {
+const complete = {
+  ...timing,
+  steps: {
+    ...timing.steps,
+    first_pull_request_opened: { source: "github_created_at", elapsed_ms: 400000 },
+    first_pull_request_merged: { source: "github_merged_at", total_ms: 599999 },
+  },
+};
+
+const cli = 'python3 "$install_skill/scripts/first_fleet.py"';
+const next = `${cli} next --state "$fleet_state" --setup-state "$setup_state"`;
+const commands = [next, next, next, next,
+  `${cli} launch --state "$fleet_state" --spec "$spec"`,
+  `${cli} progress --state "$fleet_state" --spec "$spec" --openwiz "$openwiz"`,
+  `${cli} first-merge --state "$fleet_state" --pr "$pr"`,
+];
+
+test("an existing snapshot advances through both GitHub events, freezes at merge and moves under Specs", (t) => {
+  const { root, file } = state(t);
+  const render = (record: unknown) => {
+    const bytes = JSON.stringify(record);
+    writeFileSync(file, bytes, { mode: 0o600 });
+    const input = readFirstRun(root, start + 700000);
+    const html = renderPage(firstRunView, input);
+    const rail = createRail({ firstRun: input });
+    rail.register({ id: "usage", label: "Usage", render: () => "" });
+    rail.register({ id: "specs", label: "Specs", render: () => "" });
+    assert.equal(readFileSync(file, "utf8"), bytes);
+    return { html, entries: rail.entries() };
+  };
+  const { first_pull_request_merged: _, ...openSteps } = complete.steps;
+  const opened = render({ ...timing, steps: openSteps });
+  assert.match(opened.html, /data-state="recorded"><h3>Pull request opened<time datetime="PT400S">6:40<\/time>/);
+  assert.match(opened.html, /data-state="waiting"><h3>Pull request merged<span>Waiting<\/span>/);
+  assert.match(opened.html, /11:40<\/strong>/);
+  assert.deepEqual(opened.entries, [
+    { kind: "view", id: "specs", label: "Specs" },
+    { kind: "view", id: "usage", label: "Usage" },
+    { kind: "view", id: "first-run", label: "First run" },
+  ]);
+
+  const merged = render(complete);
+  assert.equal((merged.html.match(/<li data-state="recorded"/g) ?? []).length, 7);
+  assert.match(merged.html, /data-state="recorded"><h3>Pull request merged<time datetime="PT599.999S">9:59\.999<\/time>/);
+  assert.match(merged.html, /9:59\.999<\/strong> \/ 10:00/);
+  assert.doesNotMatch(merged.html, /Ten-minute target missed/);
+  assert.deepEqual(merged.entries, [
+    { kind: "view", id: "specs", label: "Specs" },
+    { kind: "view", id: "first-run", label: "First run", parent: "specs" },
+    { kind: "view", id: "usage", label: "Usage" },
+  ]);
+  assert.deepEqual(Array.from(merged.html.matchAll(/<code>(.*?)<\/code>/g), (m) => m[1].replaceAll("&quot;", '"')), commands);
+});
+
+test("the completed clock uses the GitHub merge time, including the ten-minute boundary", (t) => {
   const { root, file } = state(t);
   writeFileSync(file, JSON.stringify({
-    ...timing,
-    steps: {
-      ...timing.steps,
-      first_pull_request_opened: { source: "github_created_at", elapsed_ms: 400000 },
-      first_pull_request_merged: { source: "github_merged_at", total_ms: 599999 },
-    },
+    ...complete,
+    steps: { ...complete.steps, first_pull_request_merged: { source: "github_merged_at", total_ms: 600000 } },
   }), { mode: 0o600 });
   const html = renderPage(firstRunView, readFirstRun(root, start + 700000));
-  assert.match(html, /11:40<\/strong> \/ 10:00/);
-  assert.match(html, /data-state="waiting"><h3>Pull request opened<span>Waiting<\/span>/);
-  assert.match(html, /data-state="waiting"><h3>Pull request merged<span>Waiting<\/span>/);
-  assert.doesNotMatch(html, /6:40|9:59/);
+  assert.match(html, /10:00<\/strong> \/ 10:00 · Ten-minute target missed/);
 });
 
 test("the reader rejects invalid timing shapes and unsafe source paths", (t) => {
@@ -87,6 +134,8 @@ test("the reader rejects invalid timing shapes and unsafe source paths", (t) => 
     snapshot.replace('"elapsed_ms":90000', '"elapsed_ms":1'),
     snapshot.replace('"setup_done"', '"unknown_step"'),
     snapshot.replace('"kind":"timing"', '"kind":"timing","repository":"example/demo"'),
+    JSON.stringify(complete).replace('"github_created_at"', '"onboarding_state"'),
+    JSON.stringify(complete).replace('"github_merged_at"', '"github_created_at"'),
   ];
   for (const raw of invalid) {
     writeFileSync(file, raw, { mode: 0o600 });
