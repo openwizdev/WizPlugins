@@ -90,7 +90,7 @@ else process.exit(2);
         res.on("end", () => ok({ status: res.statusCode!, text: Buffer.concat(chunks).toString("utf8") }));
       });
       req.on("error", fail);
-      req.end(body === undefined ? undefined : JSON.stringify(body));
+      req.end(typeof body === "string" || body === undefined ? body : JSON.stringify(body));
     });
   const pageToken = async () => {
     const page = await call("/");
@@ -149,6 +149,8 @@ test("every write requires a valid page token and the loopback source before dis
     assert.equal((await f.call(route.path)).status, 405);
   }
   assert.equal((await f.call(routes.set.path, "POST", { path: "telemetry", value: true, by: "Wiz chat" }, token)).status, 400);
+  const unrepresentable = '{"path":"hosts.max_agents","value":1e309}';
+  assert.equal((await f.call(routes.set.path, "POST", unrepresentable, token)).status, 400);
   assert.equal(await f.saved(), f.original);
   assert.deepEqual(await f.calls(), []);
 });
