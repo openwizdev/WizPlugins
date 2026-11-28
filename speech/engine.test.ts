@@ -78,5 +78,5 @@ test("the local playback proof detects a fetch attempt even when the engine catc
     async speak() {
       await fetch("https://example.invalid/speech").catch(() => undefined);
     },
-  }), { message: "Speech attempted a fetch" });
+  }), { code: "ERR_ASSERTION", message: /^Speech attempted a fetch\b/ });
 });
