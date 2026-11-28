@@ -9,6 +9,8 @@ import { BoardState, parseArgs, serve } from "./server.ts";
 
 test("serves usage once per refresh and retries failed probes without writing state", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "wiz-usage-"));
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
   const opts = parseArgs(["--home", home, "--refresh", "60"]);
   const server = serve(new BoardState(opts));
   const path = process.env.PATH;
@@ -63,14 +65,15 @@ cat reading.json
   }
   assert.equal(await readFile(log, "utf8"), "usage --json\n");
 
-  opts.refresh = 0;
   for (const failure of ["fail", "timeout", "invalid", "malformed"]) {
+    now += 60_000;
     await writeFile(mode, failure);
     const reply = await get();
     assert.equal(reply.status, 503, failure);
     assert.deepEqual(JSON.parse(reply.body), { status: "unavailable", reason: "probe-failed" });
     assert.equal(await readFile(input, "utf8"), fixture);
   }
+  now += 60_000;
   await writeFile(mode, "ok");
   assert.deepEqual(JSON.parse((await get()).body), reading);
   assert.equal(await readFile(log, "utf8"), "usage --json\n".repeat(6));
