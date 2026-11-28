@@ -303,6 +303,47 @@ it.skipIf(!browserPath)("R2 keeps all thread card detail icons inside the card a
   }
 });
 
+it.skipIf(!browserPath).each([320, 390])("dismisses the hovered location with Escape when focus is outside the card at %i px", async (width) => {
+  const page = await browser.newPage({ viewport: { width, height: 400 } });
+  try {
+    await page.goto(`${url}?dense-card=1`);
+    const cardLink = page.getByRole("link", { name: "Dense card with every detail chip at 300 px" });
+    const location = page.getByText("room/1042-refine-command-palette-a1b2", { exact: true });
+    await location.waitFor({ state: "attached", timeout: 10_000 });
+    // comment-ok: The fixture loads the host stylesheet, which lacks these plugin-specific Tailwind variants.
+    await page.addStyleTag({
+      content: `
+        @media (hover: hover) {
+          [class~="group/card"]:hover [class~="group-hover/card:block"] { display: block; }
+        }
+        [class~="group/card"]:focus-within [class~="group-focus-within/card:block"] { display: block; }
+      `,
+    });
+    await page.evaluate(() => {
+      const button = document.createElement("button");
+      button.textContent = "Outside the thread card";
+      document.body.prepend(button);
+    });
+    const outside = page.getByRole("button", { name: "Outside the thread card" });
+    await outside.focus();
+    expect(await location.isVisible()).toBe(false);
+
+    await cardLink.hover();
+    await expect.poll(() => location.isVisible(), { message: "Hover reveals the location", timeout: 2_000 }).toBe(true);
+    expect(await outside.evaluate((button) => button === document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => location.isVisible(), { message: "Escape hides the hovered location", timeout: 2_000 }).toBe(false);
+    expect(await outside.evaluate((button) => button === document.activeElement)).toBe(true);
+    expect(await cardLink.getAttribute("aria-describedby")).toBe(await location.getAttribute("id"));
+
+    await outside.hover();
+    await cardLink.hover();
+    await expect.poll(() => location.isVisible()).toBe(true);
+  } finally {
+    await page.close();
+  }
+}, 20_000);
+
 it.skipIf(!browserPath).each([200, 240, 280, 320])("keeps 'N needs you' whole on a %i px spec row", async (width) => {
   const page = await browser.newPage({ viewport: { width: 360, height: 300 } });
   try {

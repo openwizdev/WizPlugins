@@ -392,7 +392,7 @@ describe("WZ18 card metadata at the registered app boundary", () => {
   it("dismisses the hovered location with Escape while another card has focus", () => {
     renderMeta([
       thread({ environment: environment("git-worktree", "feature/sample") }),
-      thread({ id: "thr_synother", title: "Read notes", displayTitle: "Read notes" }),
+      thread({ id: "sample-other-thread", title: "Read notes", displayTitle: "Read notes" }),
     ]);
     const link = screen.getByRole("link", { name: "Review parser" });
     const other = screen.getByRole("link", { name: "Read notes" });

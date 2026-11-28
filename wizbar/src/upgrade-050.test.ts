@@ -20,7 +20,7 @@ afterEach(async () => {
 const factoryBinding = JSON.stringify([{
   projectKey: "sample-factory", cloudroomProjectId: "prj_synfactory", repositories: ["example/sample-plans"],
   home: { hostId: "hst_synhome", rootPath: "/synthetic/factory" },
-  orchestratorThreadId: "thr_synorchestrator", statusWriterLogin: "sample-manager",
+  orchestratorThreadId: "sample-orchestrator", statusWriterLogin: "sample-manager",
 }]);
 
 describe("V: a 0.5.0 store reloads into 0.7.0", () => {

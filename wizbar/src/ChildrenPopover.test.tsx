@@ -119,8 +119,13 @@ describe("children on hover (picture B)", () => {
     const leave = () => fireEvent.pointerLeave(list, { pointerType: "mouse" });
     const blur = () => act(() => outside.focus());
     if (first === "pointer") {
-      leave();
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      vi.useFakeTimers();
+      try {
+        leave();
+        act(() => vi.runOnlyPendingTimers());
+      } finally {
+        vi.useRealTimers();
+      }
       expect(panel()).toBe(list);
       expect(document.activeElement).toBe(child);
       blur();
