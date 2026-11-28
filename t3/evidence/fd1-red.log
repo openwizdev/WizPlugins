@@ -1,0 +1,15 @@
+Baseline: reviewed WizPlugins draft #255 with the FD1 proof added.
+Command: T3_REQUIRE_BROWSER=1 npm test
+Exit: 1
+
+✖ the first rail entry is named Needs you (1.601057ms)
+✖ a fresh page opens on the Needs you view (0.526735ms)
+ℹ tests 39
+ℹ pass 37
+ℹ fail 2
+ℹ skipped 0
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+Rail assertion: 'Now' !== 'Needs you'
+Default assertion: 'now' !== 'needs-you'
