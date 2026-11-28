@@ -3,22 +3,29 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { esc, ready, unavailable, type Input, type View } from "../view.ts";
 
-const resume = 'python3 "$install_skill/scripts/first_fleet.py" next --state "$fleet_state" --setup-state "$setup_state"';
-const progress = 'python3 "$install_skill/scripts/first_fleet.py" progress --state "$fleet_state" --spec "$spec" --openwiz "$openwiz"';
+const command = 'python3 "$install_skill/scripts/first_fleet.py"';
+const resume = `${command} next --state "$fleet_state" --setup-state "$setup_state"`;
+const launch = `${command} launch --state "$fleet_state" --spec "$spec"`;
+const progress = `${command} progress --state "$fleet_state" --spec "$spec" --openwiz "$openwiz"`;
+const firstMerge = `${command} first-merge --state "$fleet_state" --pr "$pr"`;
 const milestones = [
   ["install_line_started", "Install started", "The install command started.", "installer_log", "at_unix_ms", resume],
   ["setup_done", "Setup complete", "OpenWiz finished setup.", "onboarding_state", "elapsed_ms", resume],
   ["harness_signed_in", "Harness signed in", "OpenWiz verified the agent sign-in.", "onboarding_state", "elapsed_ms", resume],
   ["grill_confirmed", "Grill confirmed", "You confirmed the first fleet’s idea.", "onboarding_state", "elapsed_ms", resume],
-  ["plan_approved", "Plan approved", "The first fleet’s plan passed its checks.", "onboarding_state", "elapsed_ms", resume],
+  ["plan_approved", "Plan approved", "The first fleet’s plan passed its checks.", "onboarding_state", "elapsed_ms", launch],
   ["first_pull_request_opened", "Pull request opened", "GitHub recorded the first pull request opening.", "github_created_at", "elapsed_ms", progress],
-  ["first_pull_request_merged", "Pull request merged", "GitHub recorded the first pull request merging.", "github_merged_at", "total_ms", resume],
+  ["first_pull_request_merged", "Pull request merged", "GitHub recorded the first pull request merging.", "github_merged_at", "total_ms", firstMerge],
 ] as const;
 const target = 600000;
 
 export interface FirstRun {
   readonly elapsed: number;
   readonly marks: readonly number[];
+}
+
+export function firstRunMerged(input: Input<FirstRun>): boolean {
+  return input.status === "ready" && input.data.marks.length === milestones.length;
 }
 
 function owned(info: Stats, mode: number): boolean {
@@ -113,9 +120,8 @@ function readMarks(text: string, now: number): FirstRun {
     marks.push(field === "at_unix_ms" ? 0 : observed);
   }
 
-  // PRIVACY: v1 timing records do not establish public repository visibility for PR events.
-  const visibleMarks = marks.slice(0, 5);
-  return { elapsed: Math.max(0, now - start, visibleMarks.at(-1) ?? 0), marks: visibleMarks };
+  const last = marks.at(-1) ?? 0;
+  return { elapsed: count === milestones.length ? last : Math.max(last, now - start), marks };
 }
 
 function defaultStateDir(): string {

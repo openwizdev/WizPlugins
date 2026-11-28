@@ -3,6 +3,7 @@
 // one registered view with synthetic data, for view tests and screenshots.
 // FD3 (#3411) fills in the real rail and render behind these same exports.
 import { countOf, esc, renderView, type AnyView, type Input, type View } from "./view.ts";
+import { firstRunMerged, firstRunView, type FirstRun } from "./views/first-run.ts";
 
 /** The decided rail: these four first, in this order. Later views follow in the order they register, then the pins. */
 export const decidedOrder = ["needs-you", "specs", "agents", "usage"] as const;
@@ -16,7 +17,7 @@ export const neverOpens = "agents";
 export interface Pin { readonly label: string; readonly url: string }
 
 export type RailEntry =
-  | { readonly kind: "view"; readonly id: string; readonly label: string }
+  | { readonly kind: "view"; readonly id: string; readonly label: string; readonly parent?: "specs" }
   | { readonly kind: "pin"; readonly label: string; readonly url: string };
 
 export interface Rail {
@@ -48,14 +49,16 @@ const rank = (id: string) => {
   return at < 0 ? decidedOrder.length : at;
 };
 
-export function createRail(options: { pins?: readonly Pin[] } = {}): Rail {
-  const registered: AnyView[] = [];
+export function createRail(options: { pins?: readonly Pin[]; firstRun?: Input<FirstRun> } = {}): Rail {
+  const registered: AnyView[] = options.firstRun ? [firstRunView] : [];
+  const firstRunUnderSpecs = options.firstRun !== undefined && firstRunMerged(options.firstRun);
   const pins = (options.pins ?? []).flatMap((pin): RailEntry[] => {
     const url = pinUrl(pin.url);
     return url ? [{ kind: "pin", label: pin.label, url }] : [];
   });
   // Stable sort: decided views by their place, later views keep their registration order.
   const ordered = () => registered.map((view, at) => ({ view, at })).sort((a, b) => rank(a.view.id) - rank(b.view.id) || a.at - b.at).map((e) => e.view);
+  const firstRunEntry = { kind: "view", id: "first-run", label: firstRunView.label, parent: "specs" } as const;
   return {
     register(view) {
       if (!idPattern.test(view.id)) throw new Error(`view id "${view.id}" must be lowercase words joined by -`);
@@ -63,7 +66,11 @@ export function createRail(options: { pins?: readonly Pin[] } = {}): Rail {
       registered.push(view);
     },
     view: (id) => registered.find((v) => v.id === id),
-    entries: () => [...ordered().map((v): RailEntry => ({ kind: "view", id: v.id, label: v.label })), ...pins],
+    entries: () => [...ordered().flatMap((v): RailEntry[] => {
+      if (firstRunUnderSpecs && v.id === firstRunView.id) return [];
+      const entry = { kind: "view", id: v.id, label: v.label } as const;
+      return firstRunUnderSpecs && v.id === "specs" ? [entry, firstRunEntry] : [entry];
+    }), ...(firstRunUnderSpecs && !registered.some((v) => v.id === "specs") ? [firstRunEntry] : []), ...pins],
     opening() {
       if (registered.some((v) => v.id === openingView)) return openingView;
       return ordered().find((v) => v.id !== neverOpens)?.id ?? null;

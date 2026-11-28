@@ -69,6 +69,10 @@ const complete = {
     first_pull_request_merged: { source: "github_merged_at", total_ms: 599999 },
   },
 };
+const opened = {
+  ...timing,
+  steps: { ...timing.steps, first_pull_request_opened: complete.steps.first_pull_request_opened },
+};
 
 const cli = 'python3 "$install_skill/scripts/first_fleet.py"';
 const next = `${cli} next --state "$fleet_state" --setup-state "$setup_state"`;
@@ -91,12 +95,11 @@ test("an existing snapshot advances through both GitHub events, freezes at merge
     assert.equal(readFileSync(file, "utf8"), bytes);
     return { html, entries: rail.entries() };
   };
-  const { first_pull_request_merged: _, ...openSteps } = complete.steps;
-  const opened = render({ ...timing, steps: openSteps });
-  assert.match(opened.html, /data-state="recorded"><h3>Pull request opened<time datetime="PT400S">6:40<\/time>/);
-  assert.match(opened.html, /data-state="waiting"><h3>Pull request merged<span>Waiting<\/span>/);
-  assert.match(opened.html, /11:40<\/strong>/);
-  assert.deepEqual(opened.entries, [
+  const running = render(opened);
+  assert.match(running.html, /data-state="recorded"><h3>Pull request opened<time datetime="PT400S">6:40<\/time>/);
+  assert.match(running.html, /data-state="waiting"><h3>Pull request merged<span>Waiting<\/span>/);
+  assert.match(running.html, /11:40<\/strong>/);
+  assert.deepEqual(running.entries, [
     { kind: "view", id: "specs", label: "Specs" },
     { kind: "view", id: "usage", label: "Usage" },
     { kind: "view", id: "first-run", label: "First run" },
@@ -156,8 +159,8 @@ test("the reader rejects invalid timing shapes and unsafe source paths", (t) => 
 
 test("First run fits the phone and desktop board in both themes", { skip: !process.env.FIRST_RUN_SCREENSHOTS }, async (t) => {
   const { root, file } = state(t);
-  writeFileSync(file, JSON.stringify(timing), { mode: 0o600 });
-  const html = renderPage(firstRunView, readFirstRun(root, start + 300000));
+  writeFileSync(file, JSON.stringify(opened), { mode: 0o600 });
+  const html = renderPage(firstRunView, readFirstRun(root, start + 425000));
   const require = createRequire(new URL("../../wizbar/package.json", import.meta.url));
   const { chromium } = require("playwright-core") as typeof import("../../wizbar/node_modules/playwright-core/index.js");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -167,10 +170,15 @@ test("First run fits the phone and desktop board in both themes", { skip: !proce
     for (const width of [390, 1440]) {
       const page = await browser.newPage({ viewport: { width, height: 840 }, colorScheme });
       try {
+        const requests: string[] = [];
+        page.on("request", (request) => requests.push(request.url()));
         await page.setContent(html);
         await page.keyboard.press("Tab");
         assert.equal(await page.locator(".rail .tab").evaluate((tab) => tab === tab.ownerDocument.activeElement), true);
         assert.equal(await page.locator("body").evaluate((body) => body.scrollWidth), width);
+        assert.equal(await page.locator('li[data-state="recorded"]').count(), 6);
+        assert.equal(await page.locator('li[data-state="waiting"]').count(), 1);
+        assert.deepEqual(requests, []);
         await page.screenshot({ path: join(evidence, `${colorScheme}-${width}.png`), fullPage: true });
       } finally {
         await page.close();
