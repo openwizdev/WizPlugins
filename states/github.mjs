@@ -106,7 +106,7 @@ async function fetchRepoSettings(reader, repo, defaultBranch, authors, checks) {
 
 export async function readGitHubState({ repo, prRepos = [], version = null, limit = 50, gh = "gh", recordAuthors = null, requiredChecks = null, defaultBranch = null, needsOwner = [] }) {
   const reader = createBudgetedReader({ gh, limit });
-  const unavailable = [], defaultBranches = {}, reqChecks = {}, repoErrors = new Map();
+  const unavailable = [], defaultBranches = {}, reqChecks = {};
   const empty = (authors = []) => ({ budget: reader.budget(), repo, default_branches: defaultBranches, record_authors: authors, required_checks: reqChecks, specs: [], tickets: [], comments: [], needs_owner: needsOwner, unavailable });
   const meta = await fetchRepoSettings(reader, repo, defaultBranch, recordAuthors, requiredChecks);
   if (!meta.ok) { unavailable.push({ kind: "snapshot", ref: "*", source: meta.source, reason: meta.reason }); return empty(); }
@@ -123,7 +123,7 @@ export async function readGitHubState({ repo, prRepos = [], version = null, limi
   for (const r of allRepos) {
     if (r !== repo) {
       const rm = await fetchRepoSettings(reader, r, null, authors, null);
-      if (!rm.ok) { repoErrors.set(r, rm); continue; }
+      if (!rm.ok) { prError = rm; break; }
       defaultBranches[r] = rm.branch;
       reqChecks[r] = rm.checks;
     }
@@ -136,6 +136,7 @@ export async function readGitHubState({ repo, prRepos = [], version = null, limi
       }
     }
   }
+  if (prError) unavailable.push({ kind: "snapshot", ref: "*", source: prError.source, reason: prError.reason });
   const comments = [], tickets = [], humanDoneCache = new Map();
   const hasVerifiedMerge = (num) => (prsByTicket.get(num) || []).some((p) => p.merged_at && p.base === (defaultBranches[p.repo] || "main"));
   for (const s of specs) {
@@ -148,7 +149,6 @@ export async function readGitHubState({ repo, prRepos = [], version = null, limi
       const labels = (sub.labels || []).map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean);
       const tPrs = prsByTicket.get(sub.number) || [];
       let err = prError ? { source: prError.source, reason: prError.reason } : null;
-      if (!err) for (const p of tPrs) if (repoErrors.has(p.repo)) { err = repoErrors.get(p.repo); break; }
       const bRes = !err ? await reader.pages(`repos/${repo}/issues/${sub.number}/dependencies/blocked_by?per_page=100`, { source: "blockers", reason: "Blockers could not be read." }) : null;
       if (!err && !bRes.ok) err = { source: bRes.source, reason: bRes.reason };
       const tcRes = !err ? await reader.pages(`repos/${repo}/issues/${sub.number}/comments?per_page=100`, { source: "comments", reason: "Ticket comments could not be read." }) : null;
@@ -177,25 +177,25 @@ export async function readGitHubState({ repo, prRepos = [], version = null, limi
         if (!ev.ok) err = { source: ev.source, reason: ev.reason };
         else { const hit = ev.data.filter((e) => e.event === "labeled" && e.label?.name === "ready-for-agent").at(-1); if (hit) readyEvent = { kind: "label", repo, number: sub.number, id: hit.id, time: hit.created_at }; }
       }
-      let checks = [];
+      let checks = [], checkError = null;
       for (const p of !err ? tPrs : []) {
         const pc = await reader.pages(`repos/${p.repo}/issues/${p.number}/comments?per_page=100`, { source: "comments", reason: "Pull request comments could not be read." });
         if (!pc.ok) { err = { source: pc.source, reason: pc.reason }; break; }
         for (const c of pc.data) comments.push({ kind: "comment", repo: p.repo, number: p.number, id: c.id, author: c.user?.login || null, created_at: c.created_at, updated_at: c.updated_at || c.created_at, body: c.body || "" });
-        if (p.state === "OPEN" && !p.draft && !p.merged_at) {
+        if (p.state === "OPEN" && !p.draft && !p.merged_at && !checkError) {
           if (!/^[0-9a-f]{40}$/.test(p.head)) {
-            checks = { error: "Pull request head could not be read.", source: "pull_requests" };
+            checkError = { error: "Pull request head could not be read.", source: "pull_requests" };
           } else {
             for (let url = `repos/${p.repo}/commits/${p.head}/check-runs?per_page=100`; url;) {
               const cr = await reader.get(url, { source: "checks", reason: "Checks could not be read." });
-              if (!cr.ok || !Array.isArray(cr.data?.check_runs)) { checks = { error: cr.ok ? "Checks could not be read." : cr.reason, source: cr.ok ? "checks" : cr.source }; break; }
+              if (!cr.ok || !Array.isArray(cr.data?.check_runs)) { checkError = { error: cr.ok ? "Checks could not be read." : cr.reason, source: cr.ok ? "checks" : cr.source }; break; }
               checks.push(...cr.data.check_runs.map((r) => mapCheckRun(p.repo, p.number, p.head, r)));
               url = cr.next;
             }
           }
         }
       }
-      tickets.push({ number: sub.number, spec: s.number, version: sub.milestone?.title || version || "unassigned", title: sub.title || `Ticket #${sub.number}`, state: String(sub.state || "open").toUpperCase(), state_reason: sub.state_reason || null, closed_at: sub.closed_at || null, labels, ready_event: readyEvent, hard_blockers: hardBlockers, file_blockers: fileBlockers, pull_requests: tPrs, checks, error: err });
+      tickets.push({ number: sub.number, spec: s.number, version: sub.milestone?.title || version || "unassigned", title: sub.title || `Ticket #${sub.number}`, state: String(sub.state || "open").toUpperCase(), state_reason: sub.state_reason || null, closed_at: sub.closed_at || null, labels, ready_event: readyEvent, hard_blockers: hardBlockers, file_blockers: fileBlockers, pull_requests: tPrs, checks: checkError || checks, error: err });
     }
   }
   return { budget: reader.budget(), repo, default_branches: defaultBranches, record_authors: authors, required_checks: reqChecks, specs: specs.map((s) => ({ number: s.number, state: String(s.state || "open").toUpperCase(), closed_at: s.closed_at || null })), tickets, comments, needs_owner: needsOwner, unavailable };
