@@ -2,11 +2,13 @@ export const views = [
   { key: "needs-you", label: "Needs you" },
   { key: "specs", label: "Specs" },
   { key: "agents", label: "Agents", enabled: false },
-  { key: "usage", label: "Usage", enabled: false },
+  { key: "usage", label: "Usage", deferred: true },
 ] as const;
-type ActiveView = Exclude<(typeof views)[number], { enabled: false }>;
-export const activeViews = views.filter((view): view is ActiveView => !("enabled" in view));
-export type ViewKey = (typeof activeViews)[number]["key"];
+type AvailableView = Exclude<(typeof views)[number], { enabled: false }>;
+const availableViews = views.filter((view): view is AvailableView => !("enabled" in view));
+type ActiveView = Exclude<AvailableView, { deferred: true }>;
+export const activeViews = availableViews.filter((view): view is ActiveView => !("deferred" in view));
+export type ViewKey = AvailableView["key"];
 export const defaultView: ViewKey = "needs-you";
 
 export interface Pin { label: string; url: string }
@@ -43,14 +45,15 @@ const icon = (body: string, cls = "icon") =>
 const icons: Record<ViewKey, string> = {
   "needs-you": icon(`<circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/>`),
   specs: icon(`<path d="M6.5 4.5h6M6.5 8h6M6.5 11.5h6"/><path d="M3.5 4.5h.01M3.5 8h.01M3.5 11.5h.01" stroke-width="2"/>`),
+  usage: icon(`<path d="M3 13h10M4.5 10V8m3.5 2V4m3.5 6V6"/>`),
 };
 const outIcon = icon(`<path d="M6.5 3.5h6v6M12.5 3.5 5 11"/>`, "out");
 
 const badge = (n: number | null) =>
   `<span class="badge" data-badge="needs-you"${n && n > 0 ? "" : " hidden"}><b>${n ?? ""}</b><span class="sr"> need you</span></span>`;
 
-export function renderRail(options: { pins?: readonly Pin[]; needsYouCount: number | null; current: ViewKey | null }): string {
-  const tabs = activeViews.map(({ key, label }) =>
+export function renderRail(options: { pins?: readonly Pin[]; needsYouCount: number | null; current: ViewKey | null; usage?: boolean }): string {
+  const tabs = (options.usage ? availableViews : activeViews).map(({ key, label }) =>
     `<a class="tab" href="#view-${key}" data-view="${key}"${options.current === key ? ` aria-current="page"` : ""}>`
     + `${icons[key]}<span class="label">${label}</span>${key === "needs-you" ? badge(options.needsYouCount) : ""}</a>`);
   const pins = pinLinks(options.pins, true);

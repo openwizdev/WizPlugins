@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
-import { buildBoard, pickSpecs, readAgents, type Board, type FileRead } from "./board.ts";
+import { buildBoard, pickSpecs, readAgents, readRequests, type Board, type FileRead, type Read, type Requests } from "./board.ts";
 import { parsePin, type Pin } from "./rail.ts";
 import { renderBoard, renderPage } from "./render.ts";
 import {
@@ -67,9 +67,9 @@ async function fileRead(path: string): Promise<FileRead> {
   }
 }
 
-function runProducer(args: readonly string[]): Promise<boolean> {
+function runProducer(args: readonly string[]): Promise<string | null> {
   return new Promise((done) => {
-    execFile(process.execPath, args, { timeout: 5 * 60_000 }, (error) => done(!error));
+    execFile(process.execPath, args, { timeout: 5 * 60_000 }, (error, stdout) => done(error ? null : stdout));
   });
 }
 
@@ -162,6 +162,7 @@ export class BoardState {
   private usageProbe?: Promise<Record<string, unknown> | null>;
   private usageExpires = 0;
   lastProducer: { ok: boolean; at: number } | null = null;
+  private requests?: Read<Requests>;
   constructor(options: Options) {
     this.options = options;
   }
@@ -171,9 +172,13 @@ export class BoardState {
     this.producing = true;
     try {
       const args = [this.options.producer, "--home", this.options.home, ...this.options.repos.flatMap((r) => ["--repo", r]), ...this.options.producerArgs];
-      const ok = await runProducer(args);
-      this.lastProducer = { ok, at: Date.now() };
-      if (!ok) process.stderr.write("WizBar: the specs producer failed.\n");
+      const stdout = await runProducer(args);
+      const at = Date.now();
+      const requests = stdout === null ? null : readRequests(stdout, at);
+      this.lastProducer = { ok: stdout !== null, at };
+      this.requests = requests ? { status: "ready", value: requests }
+        : { status: "unavailable", reason: stdout === null ? "producer failed" : "malformed" };
+      if (stdout === null) process.stderr.write("WizBar: the specs producer failed.\n");
     } finally {
       this.producing = false;
     }
@@ -200,7 +205,7 @@ export class BoardState {
       fileRead(join(dir, "specs.v1.json")),
       fileRead(join(dir, "agents.v1.json")),
     ]);
-    return buildBoard({ specs: pickSpecs(v2, v1, now), agents: readAgents(agents, now), t3: "off", now });
+    return buildBoard({ specs: pickSpecs(v2, v1, now), agents: readAgents(agents, now), t3: "off", now, requests: this.requests });
   }
 
   start(): void {

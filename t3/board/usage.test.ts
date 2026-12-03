@@ -43,7 +43,7 @@ async function fixture(t: TestContext, hostile = false) {
 
 test("the board shows live agents and the producer's two counts with escaped names", async (t) => {
   const { run, html } = await fixture(t, true);
-  await run(completion);
+  await run(completion + " · synthetic diagnostic marker");
   const page = await html();
   const rail = page.match(/<nav class="rail".*?<\/nav>/s)?.[0] ?? "";
   assert.ok(rail.includes('href="#view-usage"'), "the live rail opens Usage");
@@ -51,14 +51,16 @@ test("the board shows live agents and the producer's two counts with escaped nam
   assert.match(await html("/board"), /Codex &lt;demo&gt;.*synthetic &amp; &quot;new&quot;/s);
   assert.match(page, /Specs.*5 of 59.*2 unchanged/s);
   assert.match(page, /Agents.*3 of 20.*1 unchanged/s);
-  assert.doesNotMatch(page, /<demo>|gpt-6\.1-sol.*gpt-6\.1-sol/s, "does not emit raw markup or count expired agents again");
+  assert.doesNotMatch(page, /<demo>|synthetic diagnostic marker/, "does not emit raw markup or child output");
+  assert.doesNotMatch(await html("/board.json"), /synthetic diagnostic marker/);
+  assert.doesNotMatch(page, /<dt>gpt-6\.1-sol<\/dt>/, "the expired agent is not counted");
 });
 
 test("missing, incomplete, failed, and stale reads show their reasons and allow a safe retry", async (t) => {
   const { state, run, html, agentsFile } = await fixture(t);
   const original = await readFile(agentsFile, "utf8");
   assert.match(await html("/board"), /Request counts unavailable: no producer run yet/);
-  for (const line of ["5 of 59 specs requests (2 unchanged)", completion + "\n" + completion,
+  for (const line of ["5 of 59 specs requests (2 unchanged)", completion + "\n" + completion, completion.replace("5 of", "-5 of"),
     "60 of 59 specs requests (2 unchanged) · 3 of 20 agents requests (1 unchanged)"]) {
     await run(line);
     assert.match(await html("/board"), /Request counts unavailable: malformed/);
@@ -75,7 +77,7 @@ test("missing, incomplete, failed, and stale reads show their reasons and allow 
   assert.match(stale, /Request counts unavailable: older than 30 minutes/);
   assert.match(stale, /Running agents unavailable: older than 30 minutes/);
   await writeFile(agentsFile, "{");
-  assert.match(await html("/board"), /Running agents unavailable: the file doesn't read/);
+  assert.match(await html("/board"), /Running agents unavailable: the file doesn&#39;t read/);
   await rm(agentsFile);
   assert.match(await html("/board"), /Running agents unavailable: no file yet/);
 });
@@ -104,6 +106,8 @@ test("Usage opens, refreshes, and fits dark desktop and phone views", async (t) 
       await tab.click();
       const usage = page.locator("#view-usage");
       assert.match(await usage.innerText(), /Running agents.*Claude.*Codex.*Request counts.*5 of 59/s);
+      assert.deepEqual(await usage.locator(".usage-groups dt").allTextContents(), ["Claude", "Codex", "claude-opus-5-5", "gpt-6.1-sol"]);
+      assert.deepEqual(await usage.locator(".usage-groups dd").allTextContents(), ["1", "1", "1", "1"]);
       assert.equal(await tab.getAttribute("aria-current"), "page");
       assert.equal(await page.locator("#view-specs").isVisible(), false);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
