@@ -1,0 +1,19 @@
+OpenWiz WizBar
+Copyright 2026 OpenWiz contributors
+
+New OpenWiz contributions in this plugin are licensed under the
+Apache License, Version 2.0. The terms are in LICENSE-APACHE-2.0.
+
+Parts of this plugin are derived from upstream projects and remain
+under the MIT License. The full MIT notices, copyright line and
+permission text, are kept in this folder:
+
+- Sawyer Hood, T3 Sidebar (Copyright (c) 2026 Sawyer Hood).
+  THIRD_PARTY_LICENSES/LICENSE-MIT-sawyer-hood
+
+- Michael Yong (Copyright (c) 2026 Michael Yong), from the T3 Sidebar
+  plugin. LICENSE
+
+Those MIT terms continue to apply to the portions derived from those
+upstream works. This NOTICE is informational and does not change the
+Apache License terms for new OpenWiz contributions.
