@@ -1,7 +1,10 @@
+from contextlib import closing, contextmanager
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
+import runpy
 import sqlite3
 import subprocess
 import sys
@@ -65,15 +68,10 @@ class ReaderTests(unittest.TestCase):
                             positions=[dict(conversation=DIGEST, last_message="synthetic-old"),
                                        dict(conversation="b" * 64, last_message="synthetic-preserve")])
 
+    @contextmanager
     def connect(self):
-        from contextlib import closing
-        from contextlib import contextmanager
-
-        @contextmanager
-        def connection():
-            with closing(sqlite3.connect(self.db)) as sql, sql:
-                yield sql
-        return connection()
+        with closing(sqlite3.connect(self.db)) as sql, sql:
+            yield sql
 
     def run_reader(self):
         with patch("socket.socket", side_effect=AssertionError("network call")), \
@@ -100,6 +98,105 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(list(self.db.parent.iterdir()), [self.db])
         self.request["positions"] = positions
         self.assertEqual(self.run_reader(), (0, [], positions, ""))
+
+    def test_failed_body_read_keeps_both_cursors_and_retry_replays_complete_batch(self):
+        with self.connect() as sql:
+            original, = sql.execute("SELECT attributedBody FROM message WHERE ROWID=6").fetchone()
+            sql.execute("UPDATE message SET attributedBody=? WHERE ROWID=6", (b"unreadable",))
+        before = self.db.read_bytes()
+        code, records, positions, error = self.run_reader()
+        self.assertEqual((code, records, positions), (1, [], self.request["positions"]))
+        self.assertNotIn("unreadable", error)
+        self.assertEqual(self.db.read_bytes(), before)
+        with self.connect() as sql:
+            sql.execute("UPDATE message SET attributedBody=? WHERE ROWID=6", (original,))
+        self.assertEqual([record["message_id"] for record in self.run_reader()[1]],
+                         ["synthetic-new", "synthetic-last"])
+
+    def test_ambiguous_cursor_and_unverified_sender_do_not_advance(self):
+        with self.connect() as sql:
+            sql.execute("INSERT INTO chat_message_join VALUES (1, 1)")
+            sql.execute("INSERT INTO chat_message_join VALUES (1, 3)")
+        self.assertEqual(self.run_reader()[:3], (1, [], self.request["positions"]))
+        with self.connect() as sql:
+            sql.execute("DELETE FROM chat_message_join WHERE ROWID=(SELECT max(ROWID) FROM chat_message_join WHERE message_id=1)")
+        self.assertEqual([record["message_id"] for record in self.run_reader()[1]],
+                         ["synthetic-new", "synthetic-last"])
+
+    def test_no_access_and_no_verified_people_leave_positions_unchanged(self):
+        missing = self.db.with_name("missing.db")
+        self.assertEqual(reader.execute(self.request, missing, "darwin")[:3],
+                         (5, [], self.request["positions"]))
+        self.assertFalse(missing.exists())
+        self.request["verified"] = []
+        with patch.object(reader.sqlite3, "connect", side_effect=AssertionError("opened source")):
+            self.assertEqual(self.run_reader(), (0, [], self.request["positions"], ""))
+
+    def test_connection_rejects_a_source_write(self):
+        connect = sqlite3.connect
+
+        def readonly(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute("DELETE FROM message")
+            db.rollback()
+            return db
+
+        with patch.object(reader.sqlite3, "connect", side_effect=readonly):
+            self.assertEqual(self.run_reader()[0], 0)
+
+    def test_entry_point_unavailable_off_mac_and_manifest_off(self):
+        manifest = json.loads((HERE / "manifest.json").read_text())
+        self.assertEqual(manifest["default"], "off")
+        self.assertEqual(manifest["scopes"], [{"name": "messages-database", "access": "read"}])
+        if sys.platform == "darwin":
+            return
+        result = subprocess.run([str(HERE / "read")], input=json.dumps(self.request),
+                                text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 4)
+        self.assertEqual(json.loads(result.stdout), dict(schema=SCHEMA, kind="connector-run",
+                             connector="imessage", outcome="unavailable", records=0,
+                             positions=self.request["positions"]))
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+
+    def test_json_lines_entry_point_delivers_transcripts_before_terminal_positions(self):
+        messages_dir = self.db.parent / "Library" / "Messages"
+        messages_dir.mkdir(parents=True)
+        target = messages_dir / "chat.db"
+        target.write_bytes(self.db.read_bytes())
+        original = target.read_bytes()
+        out, err = io.StringIO(), io.StringIO()
+        data = io.TextIOWrapper(io.BytesIO(json.dumps(self.request).encode()))
+        with patch.object(Path, "home", return_value=self.db.parent), patch.object(sys, "platform", "darwin"), \
+             patch.object(sys, "argv", ["reader.py"]), patch.object(sys, "stdin", data), \
+             patch.object(sys, "stdout", out), patch.object(sys, "stderr", err):
+            self.assertEqual(reader.main(), 0)
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([item["kind"] for item in lines], ["transcript", "transcript", "connector-run"])
+        self.assertEqual(lines[-1]["positions"][0]["last_message"], "synthetic-last")
+        self.assertEqual(lines[-1]["records"], 2)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(list(messages_dir.iterdir()), [target])
+
+    def test_macos_launcher_denies_writes_and_sending(self):
+        with patch.object(sys, "platform", "darwin"), patch("os.execv") as launch:
+            runpy.run_path(str(HERE / "read"))
+        executable, command = launch.call_args.args
+        self.assertEqual(executable, "/usr/bin/sandbox-exec")
+        self.assertEqual(command[1:3], ["-p", "(version 1) (allow default) (deny file-write*) "
+                                              "(deny network*) (deny appleevent-send)"])
+        self.assertEqual(command[3:6], [sys.executable, "-I", str(HERE / "reader.py")])
+
+    def test_request_refuses_duplicates_before_any_source_call(self):
+        good = json.dumps(self.request).encode()
+        self.assertEqual(reader.request(good), self.request)
+        invalid = [b'{"schema":"x",' + good[1:],
+                   json.dumps(self.request | {"positions": self.request["positions"] * 2}).encode(),
+                   json.dumps(self.request | {"verified": self.request["verified"] * 2}).encode()]
+        for data in invalid:
+            with self.assertRaises(ValueError):
+                reader.request(data)
 
 
 if __name__ == "__main__":

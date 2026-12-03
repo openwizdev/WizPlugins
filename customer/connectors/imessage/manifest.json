@@ -1,0 +1,12 @@
+{
+  "schema": "openwiz.context-engine.v1",
+  "kind": "connector-manifest",
+  "id": "imessage",
+  "source": "imessage",
+  "scopes": [{"name": "messages-database", "access": "read"}],
+  "default": "off",
+  "requirements": {
+    "account": "Messages on the owner's Mac, with read access the owner grants in macOS settings",
+    "plan": "none"
+  }
+}
