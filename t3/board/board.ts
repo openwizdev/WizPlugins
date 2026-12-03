@@ -210,6 +210,7 @@ export interface Board {
 
   usage: { harnesses: Tally[]; models: Tally[] } | null;
   agents: { status: "ready" } | { status: "unavailable"; reason: string };
+  requests: Read<Requests>;
 }
 
 function ticketTask(ticket: Ticket): string {
@@ -263,6 +264,7 @@ function tallier() {
 
 export function buildBoard(input: {
   specs: Read<SpecsFile>; agents: Read<AgentsFile>; t3: Read<T3Thread[]> | "off"; now: number;
+  requests?: Read<Requests>;
 }): Board {
   const { now } = input;
   const threads = input.t3 !== "off" && input.t3.status === "ready" ? input.t3.value : [];
@@ -376,9 +378,13 @@ export function buildBoard(input: {
     };
   }
 
+  const requests: Read<Requests> = input.requests ?? { status: "unavailable", reason: "no producer run yet" };
   const anySource = input.agents.status === "ready" || (input.t3 !== "off" && input.t3.status === "ready");
   return {
-    now, specs, t3, otherAgents: otherAgents.sort((a, b) => b.updatedAt - a.updatedAt),
+    now, specs, t3,
+    requests: requests.status === "ready" && now - requests.value.at > STALE_AFTER_MS
+      ? { status: "unavailable", reason: "stale" } : requests,
+    otherAgents: otherAgents.sort((a, b) => b.updatedAt - a.updatedAt),
     running: anySource ? running : null,
     usage: anySource ? { harnesses: harnesses.list(true), models: models.list(false) } : null,
     agents: input.agents.status === "ready" ? { status: "ready" } : { status: "unavailable", reason: input.agents.reason },
@@ -389,13 +395,17 @@ export interface Scan { used: number; budget: number; unchanged: number }
 export interface Requests { specs: Scan; agents: Scan; at: number }
 
 export function readRequests(line: string, at: number): Requests | null {
-  const scan = (pattern: RegExp): Scan | null => {
-    const m = pattern.exec(line);
-    return m ? { used: Number(m[1]), budget: Number(m[2]), unchanged: Number(m[3]) } : null;
-  };
-  const specs = scan(/\b(\d+) of (\d+) specs requests \((\d+) unchanged\)/);
-  const agents = scan(/\b(\d+) of (\d+) agents requests \((\d+) unchanged\)/);
-  return specs && agents && specs.budget > 0 && agents.budget > 0 ? { specs, agents, at } : null;
+  const matches = [...line.matchAll(/(?<!\S)(\d+) of (\d+) specs requests \((\d+) unchanged\) · (\d+) of (\d+) agents requests \((\d+) unchanged\)/g)];
+  if (matches.length !== 1) return null;
+  const scan = ([used, budget, unchanged]: number[]): Scan | null =>
+    used !== undefined && budget !== undefined && unchanged !== undefined
+      && [used, budget, unchanged].every(Number.isSafeInteger)
+      && budget > 0 && used <= budget && unchanged <= used
+      ? { used, budget, unchanged } : null;
+  const values = matches[0]!.slice(1).map(Number);
+  const specs = scan(values.slice(0, 3));
+  const agents = scan(values.slice(3));
+  return specs && agents ? { specs, agents, at } : null;
 }
 
 export const leaseMinutes = agentLeaseMs / MINUTE;

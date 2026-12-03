@@ -2,6 +2,8 @@ import type { Board, Dot, DotState, SpecRow } from "./board.ts";
 import { leaseMinutes } from "./board.ts";
 import { activeViews, defaultView, esc, narrowPx, pinLinks, railCss, renderRail, type ViewKey, type Pin } from "./rail.ts";
 
+import { usageCss, usageView } from "./usage.ts";
+
 export { esc };
 
 const safeUrl = (url: string | null) => (url !== null && /^https:\/\/github\.com\//.test(url) ? url : null);
@@ -53,7 +55,7 @@ function spec(row: SpecRow): string {
 const section = (key: string, title: string, body: string) =>
   `<section><details open data-key="section:${key}"><summary class="rule"><span>${title}</span><hr></summary>${body}</details></section>`;
 
-export interface Extras { note?: string | null; pins?: readonly Pin[] }
+export interface Extras { note?: string | null; pins?: readonly Pin[]; staticUsage?: boolean }
 
 const needsYouCount = (board: Board) => board.specs.status === "ready" ? board.specs.needsYou : null;
 const view = (key: ViewKey, title: string, body: string) =>
@@ -92,10 +94,12 @@ export function renderBoard(board: Board, extras: Extras = {}): string {
   const { now } = board;
   const note = extras.note ?? null;
   const out = [`<header><b>WizBar</b></header>`];
-  const body: Record<ViewKey, string> = {
+  const body: Record<(typeof activeViews)[number]["key"], string> = {
     "needs-you": needsYouView(board, extras.pins), specs: specsView(board),
   };
   for (const { key, label } of activeViews) out.push(view(key, label, body[key]));
+  const usage = usageView(board, reason);
+  out.push(extras.staticUsage ? `<div class="view" id="view-usage" data-view="usage">${usage}</div>` : `<template data-board-usage>${usage}</template>`);
 
   const sources = [
     board.specs.status === "ready" ? `specs ${ago(board.specs.generatedAt, now)}` : "",
@@ -114,7 +118,7 @@ const css = `
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{flex:1;min-width:0;max-width:600px;padding:10px 8px;container:board/inline-size}a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
 body[data-view] .view{display:none}
-${activeViews.map(({ key }) => `body[data-view="${key}"] #view-${key}`).join(",")}{display:block}
+${[...activeViews.map(({ key }) => key), "usage"].map((key) => `body[data-view="${key}"] #view-${key}`).join(",")}{display:block}
 .pinned-link{display:inline-flex;align-items:center;gap:6px;padding:3px 10px}
 .view-title{margin:14px 10px 0;font-size:13px;font-weight:600}body[data-view] .view-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 header{display:flex;justify-content:space-between;align-items:baseline;padding:2px 10px 8px}
@@ -152,10 +156,24 @@ export function renderPage(board: Board, options: { refreshSeconds: number; nonc
   root.addEventListener("toggle", (e) => { const d = e.target; if (!d.dataset || !d.dataset.key) return; const s = saved(); s[d.dataset.key] = d.open; try { sessionStorage.setItem(key, JSON.stringify(s)); } catch {} }, true);
   restore();
 
-  const views = ${JSON.stringify(activeViews.map((v) => v.key))}, viewKey = "wizbar-t3-view";
+  const views = ${JSON.stringify([...activeViews.map((v) => v.key), "usage"])}, viewKey = "wizbar-t3-view";
+  const mountUsage = () => {
+    const shown = root.querySelector("#view-usage");
+    if (document.body.dataset.view !== "usage") { shown?.remove(); return; }
+    if (shown) return;
+    const template = root.querySelector("template[data-board-usage]");
+    if (!template) return;
+    const panel = document.createElement("div");
+    panel.id = "view-usage";
+    panel.dataset.view = "usage";
+    panel.className = "view";
+    panel.append(template.content.cloneNode(true));
+    template.after(panel);
+  };
   const fromHash = () => { const m = /^#view-([a-z-]+)$/.exec(location.hash); return m && views.includes(m[1]) ? m[1] : null; };
   const show = (v, remember) => {
     document.body.dataset.view = v;
+    mountUsage();
     for (const a of rail.querySelectorAll("a[data-view]")) if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     restore();
     if (remember) { try { sessionStorage.setItem(viewKey, v); } catch {} history.replaceState(null, "", "#view-" + v); }
@@ -191,13 +209,13 @@ export function renderPage(board: Board, options: { refreshSeconds: number; nonc
     try {
       const r = await fetch("/board", { cache: "no-store" });
       if (!r.ok) throw new Error(String(r.status));
-      root.innerHTML = await r.text(); restore(); badges(); stale.classList.remove("on");
+      root.innerHTML = await r.text(); mountUsage(); restore(); badges(); stale.classList.remove("on");
     } catch { stale.classList.add("on"); }
   }, ${Math.round(options.refreshSeconds * 1000)});
 })();
 </script>` : "";
-  const rail = renderRail({ pins: options.pins, needsYouCount: needsYouCount(board), current: live ? defaultView : null });
+  const rail = renderRail({ pins: options.pins, needsYouCount: needsYouCount(board), current: live ? defaultView : null, usage: true });
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WizBar</title><style>${css}${railCss}</style></head><body${live ? ` data-view="${defaultView}"` : ""}><div class="shell">${rail}<main><p id="stale">The board server stopped answering; this is the last view.</p>`
-    + `<div id="board">${renderBoard(board, { note: options.note ?? null, pins: options.pins })}</div></main></div>${script}</body></html>`;
+<title>WizBar</title><style>${css}${railCss}${usageCss}</style></head><body${live ? ` data-view="${defaultView}"` : ""}><div class="shell">${rail}<main><p id="stale">The board server stopped answering; this is the last view.</p>`
+    + `<div id="board">${renderBoard(board, { note: options.note ?? null, pins: options.pins, staticUsage: !live })}</div></main></div>${script}</body></html>`;
 }
