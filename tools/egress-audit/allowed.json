@@ -1,0 +1,164 @@
+[
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.get",
+    "site": "6d4984426598de43-1",
+    "reason": "owner-started: read the selected sidebar thread route"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.list",
+    "site": "26654dc398e61a8b-1",
+    "reason": "owner-started: load the selected sidebar thread page"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.list",
+    "site": "1c549400fd6c4b73-1",
+    "reason": "owner-started: read the selected sidebar's running agents"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.list",
+    "site": "1c549400fd6c4b73-2",
+    "reason": "owner-started: read the sidebar's pinned thread ordering"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.get",
+    "site": "6d4984426598de43-2",
+    "reason": "owner-started: verify the thread targeted by a sidebar action"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.list",
+    "site": "1c549400fd6c4b73-3",
+    "reason": "owner-started: read threads for the owner's sidebar filter"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.reorderPinned",
+    "site": "43414f4c3418bef6-1",
+    "reason": "owner-started: apply the requested pinned-thread order"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads (delegated operation)",
+    "site": "dd72d6d7d7a5a995-1",
+    "reason": "owner-started: apply the requested sidebar archive or restore operation"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.defaultExecutionOptions",
+    "site": "9e717f98c51692e0-1",
+    "reason": "owner-started: read execution options for the selected thread"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.context",
+    "site": "5e7c622926fac9b0-1",
+    "reason": "owner-started: read model context for the selected thread"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.get",
+    "site": "6d4984426598de43-3",
+    "reason": "owner-started: verify the model lookup's selected thread route"
+  },
+  {
+    "path": "wizbar/src/server.ts",
+    "call": "bb.sdk.threads.list",
+    "site": "1c549400fd6c4b73-4",
+    "reason": "owner-started: resolve the selected sidebar thread for model lookup"
+  },
+  {
+    "path": "wizbar/src/agents/archive.ts",
+    "call": "bb.sdk.threads.get",
+    "site": "dd149d099acab698-1",
+    "reason": "owner-started: check archive state for the sidebar's displayed agents"
+  },
+  {
+    "path": "wizbar/src/deck/actions/server.ts",
+    "call": "bb.sdk.threads.get",
+    "site": "5b8a739a84f9a8d2-1",
+    "reason": "owner-started: verify the bound orchestrator before a deck action"
+  },
+  {
+    "path": "wizbar/src/deck/actions/server.ts",
+    "call": "bb.sdk.files.read",
+    "site": "9840f34ff7bd6b6b-1",
+    "reason": "owner-started: read the configured queue to verify a deck action"
+  },
+  {
+    "path": "wizbar/src/deck/actions/server.ts",
+    "call": "bb.sdk.threads.send",
+    "site": "4527edc0521bc509-1",
+    "reason": "owner-started: send the owner's requested message to the verified orchestrator"
+  },
+  {
+    "path": "wizbar/src/deck/data/github.ts",
+    "call": "fetch",
+    "site": "d052ce7efd668e80-1",
+    "reason": "owner-started: read issue and pull request data for the owner's configured deck"
+  },
+  {
+    "path": "wizbar/src/deck/data/github.ts",
+    "call": "fetch",
+    "site": "e65c190f1e5d6cff-1",
+    "reason": "owner-started: query GitHub for the owner's configured deck"
+  },
+  {
+    "path": "wizbar/src/deck/data/server.ts",
+    "call": "bb.sdk.files.read",
+    "site": "9840f34ff7bd6b6b-1",
+    "reason": "owner-started: read the queue from the deck's configured host"
+  },
+  {
+    "path": "wizbar/src/specs/server.ts",
+    "call": "bb.sdk.threads.list",
+    "site": "1c549400fd6c4b73-1",
+    "reason": "owner-started: read live threads for the owner's Specs view"
+  },
+  {
+    "path": "wizbar/src/specs/server.ts",
+    "call": "bb.sdk.files.read",
+    "site": "9840f34ff7bd6b6b-1",
+    "reason": "owner-started: read the Specs data on the configured host"
+  },
+  {
+    "path": "wizbar/src/specs/server.ts",
+    "call": "bb.sdk.files.read",
+    "site": "9840f34ff7bd6b6b-2",
+    "reason": "owner-started: read the Agents data on the configured host"
+  },
+  {
+    "path": "wizbar/tools/specs-producer/producer.ts",
+    "call": "gh (delegated arguments)",
+    "site": "129b972105ea0d5f-1",
+    "reason": "owner-started: read GitHub for repositories selected when starting the specs producer"
+  },
+  {
+    "path": "t3/board/render.ts",
+    "call": "fetch",
+    "site": "2030bb2ac8fd6139-1",
+    "reason": "owner-started: refresh the board the owner opened against its own server"
+  },
+  {
+    "path": "t3/board/server.ts",
+    "call": "node (delegated script)",
+    "site": "3c0a49807bdd85cc-1",
+    "reason": "owner-started: run the configured specs producer when the owner starts the board"
+  },
+  {
+    "path": "t3/board/server.ts",
+    "call": "process (delegated command)",
+    "site": "ee39794332c701ae-1",
+    "reason": "owner-started: dispatch the owner's Settings request or message to Wiz through the local bridge"
+  },
+  {
+    "path": "t3/board/server.ts",
+    "call": "fetch",
+    "site": "fa5cc9d52c78fb88-1",
+    "reason": "owner-started: probe the local port configured when starting the board"
+  }
+]
