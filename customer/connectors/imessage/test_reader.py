@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -78,6 +79,34 @@ class ReaderTests(unittest.TestCase):
              patch("subprocess.Popen", side_effect=AssertionError("external command")):
             return reader.execute(self.request, self.db, "darwin")
 
+    def run_entry_point(self, sqlite=sqlite3):
+        messages_dir = self.db.parent / "Library" / "Messages"
+        messages_dir.mkdir(parents=True, exist_ok=True)
+        target = messages_dir / "chat.db"
+        original = self.db.read_bytes()
+        target.write_bytes(original)
+        out, err = io.StringIO(), io.StringIO()
+        data = io.TextIOWrapper(io.BytesIO(json.dumps(self.request).encode()))
+        with patch.object(Path, "home", return_value=self.db.parent), patch.object(sys, "platform", "darwin"), \
+             patch.object(sys, "argv", ["reader.py"]), patch.object(sys, "stdin", data), \
+             patch.object(sys, "stdout", out), patch.object(sys, "stderr", err), \
+             patch.object(reader, "sqlite3", sqlite):
+            try:
+                status = reader.main()
+            except AttributeError as error:
+                self.fail(f"Expected a terminal connector run, got {error}")
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(list(messages_dir.iterdir()), [target])
+        return status, [json.loads(line) for line in out.getvalue().splitlines()], err.getvalue()
+
+    def assert_incomplete_run(self, sqlite=sqlite3):
+        status, lines, error = self.run_entry_point(sqlite)
+        self.assertEqual((status, lines), (1, [
+            dict(schema=SCHEMA, kind="connector-run", connector="imessage",
+                 outcome="waiting-for-owner", records=0, positions=self.request["positions"]),
+        ]))
+        self.assertEqual(error, "Could not read verified Messages completely. Retry with the same read positions.\n")
+
     def test_existing_cursor_verified_messages_only_and_no_disk_or_send_effect(self):
         before = self.db.read_bytes()
         code, messages, positions, error = self.run_reader()
@@ -112,6 +141,48 @@ class ReaderTests(unittest.TestCase):
             sql.execute("UPDATE message SET attributedBody=? WHERE ROWID=6", (original,))
         self.assertEqual([record["message_id"] for record in self.run_reader()[1]],
                          ["synthetic-new", "synthetic-last"])
+
+    def test_empty_plain_text_uses_archived_body_before_advancing_cursor(self):
+        with self.connect() as sql:
+            sql.execute("UPDATE message SET text='' WHERE ROWID=6")
+        status, lines, error = self.run_entry_point()
+        self.assertEqual((status, error), (0, ""))
+        self.assertEqual([line["kind"] for line in lines], ["transcript", "transcript", "connector-run"])
+        self.assertEqual((lines[1]["message_id"], lines[1]["text"]), ("synthetic-last", ARCHIVED))
+        self.assertEqual(lines[-1]["positions"], [
+            dict(conversation=DIGEST, last_message="synthetic-last"), self.request["positions"][1],
+        ])
+
+    def test_empty_plain_text_with_unreadable_archive_returns_original_positions(self):
+        for archive in (b"unreadable", b""):
+            with self.subTest(archive=archive):
+                with self.connect() as sql:
+                    sql.execute("UPDATE message SET text='', attributedBody=? WHERE ROWID=6", (archive,))
+                self.assert_incomplete_run()
+
+    def test_read_errors_emit_terminal_record_without_sqlite_result_constants(self):
+        legacy_sqlite = SimpleNamespace(connect=sqlite3.connect, Error=sqlite3.Error)
+        for statement in (
+            "UPDATE message SET attributedBody=x'00' WHERE ROWID=6",
+            "INSERT INTO chat_message_join VALUES (1, 1)",
+            "UPDATE message SET text=CAST(x'ff' AS TEXT) WHERE ROWID=6",
+        ):
+            with self.subTest(statement=statement):
+                original = self.db.read_bytes()
+                try:
+                    with self.connect() as sql:
+                        sql.execute(statement)
+                    self.assert_incomplete_run(legacy_sqlite)
+                finally:
+                    self.db.write_bytes(original)
+
+    def test_begin_failure_emits_terminal_record_without_sqlite_result_constants(self):
+        def connect(*args, **kwargs):
+            db = sqlite3.connect(*args, **kwargs)
+            db.execute("BEGIN")
+            return db
+
+        self.assert_incomplete_run(SimpleNamespace(connect=connect, Error=sqlite3.Error))
 
     def test_ambiguous_cursor_and_unverified_sender_do_not_advance(self):
         with self.connect() as sql:
@@ -160,24 +231,12 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(len(result.stderr.splitlines()), 1)
 
     def test_json_lines_entry_point_delivers_transcripts_before_terminal_positions(self):
-        messages_dir = self.db.parent / "Library" / "Messages"
-        messages_dir.mkdir(parents=True)
-        target = messages_dir / "chat.db"
-        target.write_bytes(self.db.read_bytes())
-        original = target.read_bytes()
-        out, err = io.StringIO(), io.StringIO()
-        data = io.TextIOWrapper(io.BytesIO(json.dumps(self.request).encode()))
-        with patch.object(Path, "home", return_value=self.db.parent), patch.object(sys, "platform", "darwin"), \
-             patch.object(sys, "argv", ["reader.py"]), patch.object(sys, "stdin", data), \
-             patch.object(sys, "stdout", out), patch.object(sys, "stderr", err):
-            self.assertEqual(reader.main(), 0)
-        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        status, lines, error = self.run_entry_point()
+        self.assertEqual(status, 0)
         self.assertEqual([item["kind"] for item in lines], ["transcript", "transcript", "connector-run"])
         self.assertEqual(lines[-1]["positions"][0]["last_message"], "synthetic-last")
         self.assertEqual(lines[-1]["records"], 2)
-        self.assertEqual(err.getvalue(), "")
-        self.assertEqual(target.read_bytes(), original)
-        self.assertEqual(list(messages_dir.iterdir()), [target])
+        self.assertEqual(error, "")
 
     def test_macos_launcher_denies_writes_and_sending(self):
         with patch.object(sys, "platform", "darwin"), patch("os.execv") as launch:
