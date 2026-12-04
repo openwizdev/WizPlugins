@@ -24,6 +24,8 @@ LOCAL_GIT = frozenset(("status", "log", "show", "rev-parse", "remote", "config",
 PROGRAMS = {"gh_program": "gh", "gh_bin": "gh", "boat_program": "boat",
             "sprite_program": "sprites"}
 CLOUD_TOOLS = frozenset(("boat", "sprite", "sprites", "room-cli"))
+DELEGATED_TOOLS = frozenset(("openwiz", "t3"))
+HELP_FLAGS = frozenset(("--help", "--version", "-h"))
 GIT_WRAPPERS = frozenset(("git", "remote_git", "local_git", "git_input"))
 NETWORK_GH = frozenset(("api", "issue", "pr", "repo", "release", "run", "workflow", "search",
                         "label", "variable", "secret", "project", "gist", "codespace"))
@@ -45,12 +47,22 @@ PYTHON_SHEBANG = re.compile(r"^#![^\n]*\bpython(?:\d+(?:\.\d+)?)?\b")
 SHELL_SHEBANG = re.compile(r"^#![^\n]*\b(?:ba|da|z|k)?sh\b")
 PYTHON_TEMPLATE_VALUE = re.compile(r"(?m)^([ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*)%r[ \t]*$")
 JS_TOKEN = re.compile(
-    r"(?P<skip>\s+|//[^\n]*|/\*[\s\S]*?\*/)|(?P<template>`(?:\\.|[^`\\])*`)|"
-    r"(?P<string>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|[A-Za-z_$][\w$]*|\S"
+    r"(?P<skip>\s+|//[^\r\n]*|/\*[\s\S]*?\*/)|"
+    r"(?P<string>\"(?:\\(?:\r\n|[\s\S])|[^\"\\\r\n])*\"|'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*')|"
+    r"[A-Za-z_$][\w$]*|=>|\S"
 )
 JS_REGEX = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+/[dgimsuvy]*")
 JS_REGEX_AFTER = frozenset(("", "(", "[", "=", ",", ":", "{", ";", "!", "&", "|", "?", "return", "=>"))
 JS_SPAWN = frozenset(("execFile", "execFileSync", "spawn", "spawnSync"))
+JS_SHELL_RECEIVERS = frozenset(("child_process", "childProcess"))
+JS_CHILD_PROCESS_MODULES = frozenset(("child_process", "node:child_process"))
+JS_DELEGATED_ARGS = {"gh": "gh (delegated arguments)", "git": "git (delegated arguments)"}
+JS_GROUPS = {"(": ")", "[": "]", "{": "}", "template start": "template end", "jsx start": "jsx end"}
+JSX_OPEN = re.compile(r"<([A-Za-z_$][\w$:.-]*)?(?=[\s/>])")
+JSX_CLOSE = re.compile(r"</([A-Za-z_$][\w$:.-]*)?\s*>")
+JSX_ATTRIBUTE = re.compile(r"""(?:"[^"]*"|'[^']*')""")
+JSX_CONTENT = re.compile(r"[^<{]+")
+JSX_TAG_TEXT = re.compile(r"""[^>{'"/]+""")
 JS_NETWORK = frozenset(("fetch", "WebSocket", "XMLHttpRequest", "EventSource"))
 JS_SUFFIXES = frozenset((".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts"))
 INLINE_SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.S | re.I)
@@ -82,6 +94,12 @@ def command(words):
         if not words[1:] or any(word in ("--version", "--help", "-h", "help", "version") for word in words[1:]):
             return None
         return "sprites" if tool == "sprite" else tool
+    if tool in DELEGATED_TOOLS:
+        args = words[1:]
+        options = args[:args.index("--")] if "--" in args else args
+        if args[:1] in (["help"], ["version"]) or HELP_FLAGS.intersection(options):
+            return None
+        return tool
     if tool in NETWORK_TOOLS:
         return tool
     if tool == "browser-harness":
@@ -475,65 +493,242 @@ def shell_sites(text):
                 i += 1
 
 
-def javascript_args(tokens, index):
-    if index + 4 >= len(tokens):
+@dataclass(frozen=True)
+class JavaScriptToken:
+    value: str
+    start: int
+    end: int
+    kind: str | None = None
+
+
+class JavaScriptLexer:
+    def __init__(self, text, jsx):
+        self.text = text
+        self.jsx = jsx
+        self.position = 0
+        self.tokens = []
+        self.scripts = []
+
+    def advance(self, value, end, kind=None):
+        self.tokens.append(JavaScriptToken(value, self.position, end, kind))
+        self.position = end
+
+    def expression(self):
+        self.advance("{", self.position + 1)
+        self.code(in_expression=True)
+
+    def code(self, in_expression=False):
+        braces = 0
+        previous = ""
+        while token := JS_TOKEN.match(self.text, self.position):
+            value = token[0]
+            if token.lastgroup == "skip":
+                self.position = token.end()
+                continue
+            if value == "}" and braces == 0 and in_expression:
+                self.advance(value, token.end())
+                return
+            braces += (value == "{") - (value == "}" and braces > 0)
+            if value == "`":
+                self.template()
+                previous = "literal"
+            elif value == "<" and self.jsx and previous in JS_REGEX_AFTER and self.try_jsx():
+                previous = "literal"
+            elif value == "/" and previous in JS_REGEX_AFTER and (literal := JS_REGEX.match(self.text, self.position)):
+                self.advance("regex literal", literal.end())
+                previous = "literal"
+            else:
+                self.advance(value, token.end(), token.lastgroup)
+                previous = value
+        if in_expression:
+            raise AuditError("unterminated JavaScript expression")
+
+    def template(self):
+        start = self.position + 1
+        opening = len(self.tokens)
+        self.advance("template start", start)
+        raw_start = start
+        raw = []
+        while self.position < len(self.text):
+            char = self.text[self.position]
+            if char == "\\":
+                self.position += 2
+            elif char == "`":
+                raw.append(self.text[raw_start:self.position])
+                end = self.position + 1
+                if raw_start == start:
+                    self.tokens[opening] = JavaScriptToken(self.text[start - 1:end], start - 1, end, "string")
+                    self.position = end
+                else:
+                    self.advance("template end", end)
+                for script in INLINE_SCRIPT.finditer("".join(raw)):
+                    self.scripts.append((start + script.start(1), script[1]))
+                return
+            elif self.text.startswith("${", self.position):
+                expression = self.position
+                raw.append(self.text[raw_start:expression])
+                self.position += 1
+                self.expression()
+                raw.append(re.sub(r"[^\r\n]", " ", self.text[expression:self.position]))
+                raw_start = self.position
+            else:
+                self.position += 1
+        raise AuditError("unterminated JavaScript template")
+
+    def try_jsx(self):
+        start, tokens, scripts = self.position, len(self.tokens), len(self.scripts)
+        if JSX_OPEN.match(self.text, start) and self.jsx_element():
+            return True
+        self.position = start
+        del self.tokens[tokens:]
+        del self.scripts[scripts:]
+        return False
+
+    def jsx_element(self):
+        tag = JSX_OPEN.match(self.text, self.position)
+        if not tag:
+            return False
+        self.advance("jsx start", tag.end())
+        if tag[1] is not None:
+            while self.position < len(self.text):
+                if self.text.startswith("/>", self.position):
+                    self.advance("jsx end", self.position + 2)
+                    return True
+                char = self.text[self.position]
+                if char == ">":
+                    break
+                if char == "{":
+                    self.expression()
+                elif attribute := JSX_ATTRIBUTE.match(self.text, self.position):
+                    self.position = attribute.end()
+                elif attribute := JSX_TAG_TEXT.match(self.text, self.position):
+                    self.position = attribute.end()
+                else:
+                    return False
+        if not self.text.startswith(">", self.position):
+            return False
+        self.position += 1
+        while self.position < len(self.text):
+            if close := JSX_CLOSE.match(self.text, self.position):
+                if close[1] != tag[1]:
+                    return False
+                self.advance("jsx end", close.end())
+                return True
+            if self.text.startswith("{", self.position):
+                self.expression()
+            elif content := JSX_CONTENT.match(self.text, self.position):
+                self.position = content.end()
+            elif not self.jsx_element():
+                return False
+        return False
+
+
+def javascript_arguments(tokens, start):
+    group = []
+    argument = []
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        value = token.value
+        if not group:
+            if value in (")", "]"):
+                if argument:
+                    yield argument
+                return
+            if value == ",":
+                yield argument
+                argument = []
+                continue
+        if value in JS_GROUPS:
+            group.append(JS_GROUPS[value])
+        elif group and value == group[-1]:
+            group.pop()
+        argument.append(token)
+
+
+def javascript_string(argument):
+    if len(argument) == 1 and argument[0].kind == "string":
+        return argument[0].value[1:-1]
+    return None
+
+
+def javascript_process(tokens, opening):
+    arguments = javascript_arguments(tokens, opening + 1)
+    program = next(arguments, [])
+    if not program:
         return None
-    program = tokens[index + 2]
-    if [token[0] for token in tokens[index + 2:index + 6]] == ["process", ".", "execPath", ","]:
+    if [token.value for token in program] == ["process", ".", "execPath"]:
         return "node (delegated script)"
-    if tokens[index + 3][0] != ",":
-        return None
-    if not program.group("string"):
-        return "gh (delegated arguments)" if program[0] == "gh" else "process (delegated command)"
-    tool = program[0][1:-1]
-    if tokens[index + 4][0] != "[":
-        return command([tool]) or ({"gh": "gh (delegated arguments)", "git": "git (delegated arguments)"}).get(tool)
+    tool = javascript_string(program)
+    if tool is None:
+        return JS_DELEGATED_ARGS["gh"] if [token.value for token in program] == ["gh"] else "process (delegated command)"
+
+    argv = next(arguments, [])
+    delegated = JS_DELEGATED_ARGS.get(tool.rsplit("/", 1)[-1].lower())
+    if not argv:
+        return command([tool])
+    if argv[0].value != "[" or argv[-1].value != "]":
+        return command([tool]) or delegated
     words = [tool]
-    for entry in tokens[index + 5:]:
-        if entry[0] == "]":
+    for argument in javascript_arguments(argv, 1):
+        word = javascript_string(argument)
+        if word is None:
+            if delegated and not command(words):
+                git_local = delegated == JS_DELEGATED_ARGS["git"] and any(word in LOCAL_GIT for word in words[1:])
+                return None if git_local else delegated
             break
-        if entry.group("string"):
-            words.append(entry[0][1:-1])
+        words.append(word)
     return command(words)
 
 
-def javascript_tokens(text):
-    position = 0
-    previous = ""
-    while token := JS_TOKEN.match(text, position):
-        if token[0] == "/" and previous in JS_REGEX_AFTER and (literal := JS_REGEX.match(text, position)):
-            position = literal.end()
-            previous = "literal"
+def javascript_shell_receivers(tokens, words):
+    receivers = set(JS_SHELL_RECEIVERS)
+    for index, token in enumerate(tokens):
+        if token.kind != "string" or token.value[1:-1] not in JS_CHILD_PROCESS_MODULES:
             continue
-        position = token.end()
-        if not token.group("skip"):
-            previous = token[0]
-            yield token
+        if index >= 5 and words[index - 5:index - 2] == ["import", "*", "as"] and words[index - 1] == "from":
+            receivers.add(words[index - 2])
+        elif words[index - 3:index - 2] == ["import"] and words[index - 1] == "from":
+            receivers.add(words[index - 2])
+        elif index >= 4 and words[index - 3:index] == ["=", "require", "("]:
+            receivers.add(words[index - 4])
+    return receivers
+
+
+def javascript_shell(tokens, opening):
+    argument = next(javascript_arguments(tokens, opening + 1), [])
+    shell = javascript_string(argument)
+    if shell is not None:
+        yield from dict.fromkeys(call for _, call, _ in shell_sites(shell))
+    elif argument:
+        yield "process (delegated shell command)"
 
 
 def javascript_call_end(tokens, start):
     depth = 0
-    for token in tokens[start:]:
-        depth += (token[0] == "(") - (token[0] == ")")
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        depth += (token.value == "(") - (token.value == ")")
         if depth == 0:
             return token
     raise AuditError("unterminated JavaScript call")
 
 
-def javascript_sites(text):
-    tokens = list(javascript_tokens(text))
-    words = [token[0] for token in tokens]
+def javascript_sites(text, jsx=False):
+    lexer = JavaScriptLexer(text, jsx)
+    lexer.code()
+    for location, script in lexer.scripts:
+        offset = text.count("\n", 0, location)
+        for line, call, source in javascript_sites(script):
+            yield offset + line, call, source
+
+    tokens = lexer.tokens
+    words = [token.value for token in tokens]
+    shell_receivers = javascript_shell_receivers(tokens, words)
     for index, token in enumerate(tokens[:-1]):
         name = words[index]
-        if token.group("template"):
-            for script in INLINE_SCRIPT.finditer(name):
-                offset = text.count("\n", 0, token.start() + script.start(1))
-                for line, call, source in javascript_sites(script[1]):
-                    yield offset + line, call, source
-            continue
-
-        receiver = words[index - 2] if index >= 2 and words[index - 1] == "." else None
-        start = tokens[index - 2] if receiver else token
+        receiver = tokens[index - 2] if index >= 2 and words[index - 1] == "." else None
+        client = receiver.value if receiver else None
+        start = receiver or token
         end = token
         opening = index + 1
         if index >= 6 and words[index - 6:index - 2] == ["bb", ".", "sdk", "."]:
@@ -542,29 +737,31 @@ def javascript_sites(text):
                 if index >= 7 and words[index - 7] == "typeof":
                     continue
                 start = tokens[index - 6]
-                call = f"bb.sdk.{family}.{name}"
+                calls = (f"bb.sdk.{family}.{name}",)
             elif family == "threads" and access == "[" and words[opening:opening + 2] == ["]", "("]:
                 start = tokens[index - 6]
                 opening += 1
-                call = "bb.sdk.threads (delegated operation)"
+                calls = ("bb.sdk.threads (delegated operation)",)
             else:
                 continue
         elif words[opening] != "(" or (index and words[index - 1] == "function"):
             continue
         elif name in JS_SPAWN:
-            call = javascript_args(tokens, index)
+            calls = (javascript_process(tokens, opening),)
+        elif name == "execSync" or (name == "exec" and (receiver is None or client in shell_receivers)):
+            calls = javascript_shell(tokens, opening)
         elif name in JS_NETWORK:
-            call = name
-        elif receiver == "navigator" and name == "sendBeacon":
-            call = "navigator.sendBeacon"
-        elif receiver in JS_CLIENTS and name in JS_METHODS:
-            call = f"{receiver}.{name}"
+            calls = (name,)
+        elif client == "navigator" and name == "sendBeacon":
+            calls = ("navigator.sendBeacon",)
+        elif client in JS_CLIENTS and name in JS_METHODS:
+            calls = (f"{client}.{name}",)
         else:
             continue
-        if call:
+        for call in filter(None, calls):
             if words[opening] == "(":
                 end = javascript_call_end(tokens, opening)
-            yield text.count("\n", 0, start.start()) + 1, call, text[start.start():end.end()]
+            yield text.count("\n", 0, start.start) + 1, call, text[start.start:end.end]
 
 
 def source_files(root, roots):
@@ -605,7 +802,7 @@ def scan(root, roots=SOURCE_ROOTS):
                 elif path.suffix == ".sh" or SHELL_SHEBANG.match(text):
                     sites = shell_sites(text)
                 elif path.suffix in JS_SUFFIXES:
-                    sites = javascript_sites(text)
+                    sites = javascript_sites(text, jsx=path.suffix in {".jsx", ".tsx"})
                 else:
                     continue
                 for line, call, source in sorted(set(sites)):

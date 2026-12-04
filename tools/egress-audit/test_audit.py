@@ -99,6 +99,7 @@ class AuditTests(unittest.TestCase):
         fixture = self.root / path
         fixture.write_text(source, encoding="utf-8")
         status, out, err = self.run_entry()
+        fixture.unlink()
         self.assertEqual((status, out, err.rsplit(" ", 1)[0]),
                          (1, "", f"unlisted: {path}:{line} {call}"))
 
@@ -107,8 +108,13 @@ class AuditTests(unittest.TestCase):
             ('execFile("openwiz", ["usage", "--json"], cb);', 'openwiz'),
             ('spawn("t3", ["list"]);', 't3'),
             ('execSync("curl https://example.invalid/catalog");', 'curl'),
+            ('execSync(`curl https://example.invalid/catalog`);', 'curl'),
             ('exec("openwiz usage --json", cb);', 'openwiz'),
             ('childProcess.exec("t3 list", cb);', 't3'),
+            ('import * as child from "node:child_process"; child.exec(cmd, cb);',
+             'process (delegated shell command)'),
+            ('import child from "node:child_process"; child.exec("curl", cb);', 'curl'),
+            ('const child = require("child_process"); child.exec("openwiz usage", cb);', 'openwiz'),
             ('execFile(cfg.gh, args, cb);', 'process (delegated command)'),
             ('execFile("curl");', 'curl'),
             ('execFile("gh", [subcmd, ...rest], cb);', 'gh (delegated arguments)'),
@@ -126,7 +132,7 @@ class AuditTests(unittest.TestCase):
             'execSync("t3 --help");\n'
             'execFile("git", ["status", paths[0]]);\n'
             'const match = /curl/.exec("curl");\n'
-            'const other = pattern.exec(input);\n',
+            'const other = pattern.exec("curl");\n',
             encoding="utf-8",
         )
         self.assertEqual(self.run_entry(), (0, "egress audit: 0 call sites checked\n", ""))
@@ -149,6 +155,13 @@ class AuditTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assert_unlisted_source("t3/probe.ts", source, line, "fetch")
+
+    def test_unterminated_template_reports_an_error_without_writing(self):
+        self.source.write_text("const label = `display ${value};", encoding="utf-8")
+        saved = self.ledger.read_bytes()
+        self.assertEqual(self.run_entry(), (1, "", "egress audit: wizbar/catalog.ts: "
+                                                       "unterminated JavaScript template\n"))
+        self.assertEqual(self.ledger.read_bytes(), saved)
 
 
 if __name__ == "__main__":

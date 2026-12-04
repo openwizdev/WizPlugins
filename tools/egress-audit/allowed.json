@@ -21,7 +21,7 @@
     "path": "wizbar/src/server.ts",
     "call": "bb.sdk.threads.list",
     "site": "1c549400fd6c4b73-2",
-    "reason": "owner-started: read the sidebar's pinned thread ordering"
+    "reason": "owner-started: load the active thread list for the sidebar"
   },
   {
     "path": "wizbar/src/server.ts",
@@ -33,7 +33,7 @@
     "path": "wizbar/src/server.ts",
     "call": "bb.sdk.threads.list",
     "site": "1c549400fd6c4b73-3",
-    "reason": "owner-started: read threads for the owner's sidebar filter"
+    "reason": "owner-started: read the sidebar's pinned thread ordering"
   },
   {
     "path": "wizbar/src/server.ts",
@@ -45,7 +45,7 @@
     "path": "wizbar/src/server.ts",
     "call": "bb.sdk.threads (delegated operation)",
     "site": "dd72d6d7d7a5a995-1",
-    "reason": "owner-started: apply the requested sidebar archive or restore operation"
+    "reason": "owner-started: pin or unpin the selected thread"
   },
   {
     "path": "wizbar/src/server.ts",
@@ -63,13 +63,13 @@
     "path": "wizbar/src/server.ts",
     "call": "bb.sdk.threads.get",
     "site": "6d4984426598de43-3",
-    "reason": "owner-started: verify the model lookup's selected thread route"
+    "reason": "owner-started: verify the parent route for the requested children"
   },
   {
     "path": "wizbar/src/server.ts",
     "call": "bb.sdk.threads.list",
     "site": "1c549400fd6c4b73-4",
-    "reason": "owner-started: resolve the selected sidebar thread for model lookup"
+    "reason": "owner-started: read active threads to find the requested children"
   },
   {
     "path": "wizbar/src/agents/archive.ts",
@@ -148,6 +148,12 @@
     "call": "node (delegated script)",
     "site": "3c0a49807bdd85cc-1",
     "reason": "owner-started: run the configured specs producer when the owner starts the board"
+  },
+  {
+    "path": "t3/board/server.ts",
+    "call": "openwiz",
+    "site": "5600356be2b31e72-1",
+    "reason": "owner-started: read usage from enabled drivers for the board the owner started"
   },
   {
     "path": "t3/board/server.ts",
