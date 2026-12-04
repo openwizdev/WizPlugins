@@ -1,1 +1,3 @@
-Read new messages from verified direct conversations on macOS through the opt-in, read-only customer loop connector.
+kind: added
+
+The opt-in, read-only macOS text connector reads new messages from verified direct conversations in a synthetic Messages store.

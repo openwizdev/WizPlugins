@@ -16,6 +16,8 @@ SOURCE = "imessage"
 EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
 OUTCOMES = {0: "read", 1: "waiting-for-owner", 4: "unavailable", 5: "needs-access"}
 ACCESS = "Grant this terminal or runner access to Messages in macOS Privacy & Security settings."
+# External: SQLITE_PERM, SQLITE_CANTOPEN and SQLITE_AUTH primary codes (https://www.sqlite.org/rescode.html).
+SQLITE_ACCESS_CODES = (3, 14, 23)
 CONVERSATIONS = """
     SELECT c.ROWID, c.guid, h.ROWID
     FROM handle h JOIN chat_handle_join j ON j.handle_id = h.ROWID
@@ -76,11 +78,11 @@ def timestamp(value):
 
 
 def body(text, archive):
-    if isinstance(text, str):
-        return text
-    if text is None and archive is None:
-        return ""
-    if text is not None or not isinstance(archive, bytes) or not archive.startswith(b"\x04\x0bstreamtyped"):
+    if text is not None and not isinstance(text, str):
+        raise ValueError
+    if text or archive is None:
+        return text or ""
+    if not isinstance(archive, bytes) or not archive.startswith(b"\x04\x0bstreamtyped"):
         raise ValueError
     field = STRING_FIELD.search(archive, 16, 200)
     if field is None or b"NSAttributedString\0" not in archive[16:field.start()]:
@@ -157,8 +159,7 @@ def execute(value, database, platform):
             records = collect(db, handles, positions)
     except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
         sqlite_code = getattr(error, "sqlite_errorcode", 0) & 255
-        if isinstance(error, PermissionError) or sqlite_code in (sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH,
-                                                                 sqlite3.SQLITE_CANTOPEN):
+        if isinstance(error, PermissionError) or sqlite_code in SQLITE_ACCESS_CODES:
             return 5, [], original, ACCESS
         return 1, [], original, "Could not read verified Messages completely. Retry with the same read positions."
     return 0, records, [dict(conversation=key, last_message=guid) for key, guid in positions.items()], ""
