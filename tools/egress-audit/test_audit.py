@@ -94,6 +94,62 @@ class AuditTests(unittest.TestCase):
             "unlisted: t3/board.tsx:7 fetch",
         ])
 
+    def assert_unlisted_source(self, path, source, line, call):
+        self.source.unlink(missing_ok=True)
+        fixture = self.root / path
+        fixture.write_text(source, encoding="utf-8")
+        status, out, err = self.run_entry()
+        self.assertEqual((status, out, err.rsplit(" ", 1)[0]),
+                         (1, "", f"unlisted: {path}:{line} {call}"))
+
+    def test_subprocess_forms_are_inventoried(self):
+        for source, call in (
+            ('execFile("openwiz", ["usage", "--json"], cb);', 'openwiz'),
+            ('spawn("t3", ["list"]);', 't3'),
+            ('execSync("curl https://example.invalid/catalog");', 'curl'),
+            ('exec("openwiz usage --json", cb);', 'openwiz'),
+            ('childProcess.exec("t3 list", cb);', 't3'),
+            ('execFile(cfg.gh, args, cb);', 'process (delegated command)'),
+            ('execFile("curl");', 'curl'),
+            ('execFile("gh", [subcmd, ...rest], cb);', 'gh (delegated arguments)'),
+            ('spawnSync("git", [options[0], "push"]);', 'git (delegated arguments)'),
+            ('execFileSync("git", ["push", targets[0]]);', 'git push'),
+        ):
+            with self.subTest(source=source):
+                self.assert_unlisted_source("t3/probe.ts", source, 1, call)
+
+    def test_local_commands_and_regex_exec_stay_out_of_inventory(self):
+        self.source.unlink()
+        (self.root / "t3/probe.ts").write_text(
+            'execFile("openwiz", ["--version"]);\n'
+            'execFile("t3", ["help"]);\n'
+            'execSync("t3 --help");\n'
+            'execFile("git", ["status", paths[0]]);\n'
+            'const match = /curl/.exec("curl");\n'
+            'const other = pattern.exec(input);\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(self.run_entry(), (0, "egress audit: 0 call sites checked\n", ""))
+
+    def test_jsx_calls_are_visible_among_prose_quotes(self):
+        for suffix, source, line in (
+            ("tsx", "<div>It's ready.\n<button onClick={() => fetch(route)} />\nThat's all.</div>", 2),
+            ("jsx", "<div>It's {fetch(route)} and that's all.</div>", 1),
+            ("tsx", '<><p>"Ready {fetch(route)} now"</p></>', 1),
+        ):
+            with self.subTest(source=source):
+                self.assert_unlisted_source(f"t3/probe.{suffix}", f"const view = {source};", line, "fetch")
+
+    def test_template_expressions_are_executable_source(self):
+        for source, line in (
+            ('const label = `display ${await fetch(route)}`;', 1),
+            ("const label = `display ${`it's ${fetch(route)} and that's the label`} done`;", 1),
+            ('const label = `display ${{ label: "}", value: 1 }.label}\n${fetch(route)}`;', 2),
+            ('const label = `<script>\nconst result = ${fetch(route)};\n</script>`;', 2),
+        ):
+            with self.subTest(source=source):
+                self.assert_unlisted_source("t3/probe.ts", source, line, "fetch")
+
 
 if __name__ == "__main__":
     unittest.main()
