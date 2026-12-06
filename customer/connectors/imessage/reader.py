@@ -116,14 +116,16 @@ def collect(db, handles, positions):
                 raise ValueError
             seen.add(digest)
             last = positions.get(digest)
-            offset = 0
+            where, params = INCOMING, (chat_id, handle_id)
             if last is not None:
-                rows = db.execute("SELECT m.ROWID " + INCOMING + " AND m.guid = ?", (chat_id, handle_id, last)).fetchmany(2)
-                if len(rows) != 1:
+                matches = db.execute("SELECT m.ROWID " + INCOMING + " AND m.guid = ?", (*params, last)).fetchmany(2)
+                if len(matches) > 1:
                     raise ValueError
-                offset = rows[0][0]
-            rows = db.execute("SELECT m.ROWID, m.guid, m.date, m.text, m.attributedBody " + INCOMING
-                              + " AND m.ROWID > ? ORDER BY m.ROWID", (chat_id, handle_id, offset))
+                if matches:
+                    where += " AND m.ROWID > ?"
+                    params += (matches[0][0],)
+            rows = db.execute("SELECT m.ROWID, m.guid, m.date, m.text, m.attributedBody " + where
+                              + " ORDER BY m.ROWID", params)
             ids = {last}
             for rowid, guid, date, text, archive in rows:
                 if guid in ids or len(records) == 1_000_000:

@@ -19,11 +19,14 @@ database copies or cursors.
 The reader opens SQLite in read-only mode, including its existing WAL when
 SQLite can read it, with a macOS sandbox denying file writes and network and
 Apple-event sends. It reads plain text and the length-prefixed UTF-8 string
-from the supported [Messages typedstream body][typedstream]. An unsupported
-body, unclear cursor or incomplete read yields no messages and returns the
-original positions, so the pass can retry with the same request. When the
-database cannot be opened, the connector gives one line about the access
-needed. No customer text appears in diagnostics.
+from the supported [Messages typedstream body][typedstream]. If a saved message
+is gone, the reader resumes at that conversation's oldest remaining incoming
+message. An empty conversation keeps its saved position while the reader
+continues to other verified conversations. An unsupported body, ambiguous
+cursor or incomplete read yields no messages and returns the original
+positions. The pass can retry an incomplete read with the same request.
+When the database cannot be opened, the connector gives one line about the
+access needed. No customer text appears in diagnostics.
 
 Run the offline proof with
 `python3 -I customer/connectors/imessage/test_reader.py`. It uses an invented
