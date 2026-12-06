@@ -1,0 +1,9 @@
+Command: cd board-core && npm test
+Exit: 1. Four new tests failed at their assertions.
+FAIL a non-record URL never becomes a card link
+FAIL notes show newest first and only the ones after ten are folded
+FAIL one open selection drives the cards, rail badge and repository-scoped spec references
+FAIL unavailable feed is uncounted and a partial read can be retried with the same cards intact
+
+The stub produced no record links, no folding, no unavailable reason, and no card title.
+The core's existing tests cover generic view rendering, with no feed selection, ordering, partial-read retry or record links.
