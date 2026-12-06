@@ -1,0 +1,8 @@
+From t3/:
+T3_REQUIRE_BROWSER=1 node --test --test-name-pattern='Usage reads a lane meter' board/usage.test.ts
+
+✖ Usage reads a lane meter when the user opens the tab
+AssertionError [ERR_ASSERTION]: Usage should render the escaped lane label from GET /api/usage
+actual: false
+expected: true
+tests 1, passed 0, failed 1

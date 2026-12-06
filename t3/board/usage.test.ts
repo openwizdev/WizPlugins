@@ -126,3 +126,41 @@ test("Usage opens, refreshes, and fits dark desktop and phone views", async (t) 
     }
   }
 });
+
+test("Usage reads a lane meter when the user opens the tab", async (t) => {
+  const require = createRequire(new URL("../../wizbar/package.json", import.meta.url));
+  const { chromium } = require("playwright-core") as typeof import("playwright-core");
+  const binaries = (process.env.PATH ?? "").split(delimiter).flatMap((dir) =>
+    ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].map((name) => join(dir, name)));
+  const chrome = [process.env.CHROMIUM_PATH, chromium.executablePath(), ...binaries,
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find((path) => path && existsSync(path));
+  if (!chrome && process.env.T3_REQUIRE_BROWSER !== "1") return t.skip("Chrome or Chromium is not installed");
+  assert.ok(chrome, "Chrome or Chromium is required");
+  const { run, url } = await fixture(t);
+  await run(completion);
+  const browser = await chromium.launch({ executablePath: chrome });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ timezoneId: "America/Los_Angeles", locale: "en-US" });
+  await page.route("**/api/usage", (route) => route.fulfill({ json: {
+    schema: "openwiz.usage.v1",
+    lanes: [{
+      lane: "local:claude:grove", label: "Grove <demo>", driver: "local", source: "openwiz usage",
+      status: "signed-in", windows: [{ label: "Week", used_percent: 36, resets_at: "2030-01-03T04:00:00Z" }],
+      checked_at: "2030-01-02T18:00:00Z", target: { amount: 40, unit: "percent", by: "2030-01-03T03:00:00Z" },
+      margin: 5, pace: "on pace",
+    }],
+  } }));
+  await page.goto(url);
+  await page.locator('.rail a[href="#view-usage"]').click();
+  const view = page.locator("#view-usage");
+  const label = view.getByText("Grove <demo>", { exact: true });
+  const appeared = await label.waitFor({ timeout: 3000 }).then(() => true, () => false);
+  assert.ok(appeared, "Usage should render the escaped lane label from GET /api/usage");
+  const text = await view.innerText();
+  assert.match(text, /36\s*%/);
+  assert.match(text, /8(?::00)?\s*PM/i);
+  assert.match(text, /40\s*% by .*7(?::00)?\s*PM/i);
+  assert.match(text, /on pace/i);
+  assert.match(text, /Running agents.*Request counts/s);
+  assert.doesNotMatch(await view.innerHTML(), /<demo>/);
+});
