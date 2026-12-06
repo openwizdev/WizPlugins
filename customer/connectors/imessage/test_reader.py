@@ -128,6 +128,51 @@ class ReaderTests(unittest.TestCase):
         self.request["positions"] = positions
         self.assertEqual(self.run_reader(), (0, [], positions, ""))
 
+    def test_deleted_cursor_replays_remaining_incoming_messages_and_continues_batch(self):
+        other = "synthetic-chat-other"
+        self.request["verified"].append(dict(source="imessage", handle="synthetic-other"))
+        with self.connect() as sql:
+            sql.execute("UPDATE message SET text='Synthetic other' WHERE ROWID=3")
+        before_delete = self.run_reader()
+        self.assertEqual((before_delete[0], len(before_delete[1])), (0, 3))
+
+        with self.connect() as sql:
+            sql.execute("DELETE FROM chat_message_join WHERE message_id=1")
+            sql.execute("DELETE FROM message WHERE ROWID=1")
+        positions = [
+            dict(conversation=DIGEST, last_message="synthetic-last"),
+            self.request["positions"][1],
+            dict(conversation=hashlib.sha256(other.encode()).hexdigest(), last_message="synthetic-unread"),
+        ]
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                status, lines, error = self.run_entry_point()
+                self.assertEqual((status, error), (0, ""))
+                self.assertEqual([(line["conversation"], line["message_id"]) for line in lines[:-1]], [
+                    (DIRECT, "synthetic-new"), (DIRECT, "synthetic-last"), (other, "synthetic-unread"),
+                ])
+                self.assertEqual(lines[-1], dict(schema=SCHEMA, kind="connector-run", connector="imessage",
+                                               outcome="read", records=3, positions=positions))
+        self.request["positions"] = positions
+        self.assertEqual(self.run_reader(), (0, [], positions, ""))
+
+    def test_empty_conversation_with_deleted_cursor_preserves_position_and_continues_batch(self):
+        other = "synthetic-chat-other"
+        self.request["verified"].append(dict(source="imessage", handle="synthetic-other"))
+        with self.connect() as sql:
+            sql.execute("DELETE FROM chat_message_join WHERE chat_id=1 AND message_id IN (1, 2, 6)")
+            sql.execute("DELETE FROM message WHERE ROWID IN (1, 2, 6)")
+            sql.execute("UPDATE message SET text='Synthetic other' WHERE ROWID=3")
+        status, lines, error = self.run_entry_point()
+        self.assertEqual((status, error), (0, ""))
+        self.assertEqual([(line["conversation"], line["message_id"]) for line in lines[:-1]],
+                         [(other, "synthetic-unread")])
+        self.assertEqual(lines[-1], dict(schema=SCHEMA, kind="connector-run", connector="imessage",
+                                       outcome="read", records=1, positions=self.request["positions"] + [
+                                           dict(conversation=hashlib.sha256(other.encode()).hexdigest(),
+                                                last_message="synthetic-unread"),
+                                       ]))
+
     def test_failed_body_read_keeps_both_cursors_and_retry_replays_complete_batch(self):
         with self.connect() as sql:
             original, = sql.execute("SELECT attributedBody FROM message WHERE ROWID=6").fetchone()
