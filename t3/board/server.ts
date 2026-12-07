@@ -4,7 +4,6 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join, resolve } from "node:path";
-import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { buildBoard, pickSpecs, readAgents, readRequests, type Board, type FileRead, type Read, type Requests } from "./board.ts";
 import { parsePin, type Pin } from "./rail.ts";
@@ -330,6 +329,34 @@ function representableJson(value: unknown): boolean {
   return !record(value) || Object.values(value).every(representableJson);
 }
 
+const MAX_SETTINGS_BODY_BYTES = 64 * 1024;
+const BOARD_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+class BodyTooLargeError extends Error {}
+
+async function readSettingsBody(request: IncomingMessage, limit = MAX_SETTINGS_BODY_BYTES): Promise<string> {
+  const header = request.headers["content-length"];
+  if (typeof header === "string") {
+    const declared = Number(header);
+    if (Number.isFinite(declared) && declared > limit) {
+      request.resume();
+      throw new BodyTooLargeError();
+    }
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array);
+    total += buf.length;
+    if (total > limit) {
+      request.resume();
+      throw new BodyTooLargeError();
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
 async function settingsRoute(route: SettingsRoute, request: IncomingMessage, home: string, tokenKey: Buffer): Promise<SettingsReply> {
   if (request.method !== route.method) return unavailableSettings("Settings route method not allowed.", 405);
   if (request.socket.remoteAddress !== "127.0.0.1"
@@ -339,9 +366,10 @@ async function settingsRoute(route: SettingsRoute, request: IncomingMessage, hom
   if (route === SETTINGS_ROUTES.read) return runSettings(home, ["show"]);
   let body: unknown;
   try {
-    const input = await text(request);
+    const input = await readSettingsBody(request);
     body = input === "" ? {} : JSON.parse(input);
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) return refuseSettings("Settings request is too large.", 413);
     return refuseSettings("Invalid Settings request.", 400);
   }
   const by = ["--by", "settings tab"];
@@ -376,8 +404,9 @@ export function serve(state: BoardState): Server {
       const route = Object.values(SETTINGS_ROUTES).find((candidate) => candidate.path === path);
       if (route) {
         const reply = await settingsRoute(route, request, state.options.home, tokenKey);
-        return send(reply.status, "application/json", JSON.stringify(reply.answer) + "\n",
-          reply.status === 405 ? { allow: route.method } : {});
+        const extra: Record<string, string> = reply.status === 405 ? { allow: route.method }
+          : reply.status === 413 ? { connection: "close" } : {};
+        return send(reply.status, "application/json", JSON.stringify(reply.answer) + "\n", extra);
       }
       if (request.method !== "GET") return send(405, "text/plain", "GET only.\n", { allow: "GET" });
       if (path === "/") {
@@ -393,7 +422,8 @@ export function serve(state: BoardState): Server {
         const reading = await state.readUsage();
         return send(reading ? 200 : 503, "application/json", JSON.stringify(reading ?? usageUnavailable) + "\n");
       }
-      if (path === "/board") return send(200, "text/html", renderBoard(await state.board(), { note: state.note(), pins: state.options.pins }));
+      if (path === "/board") return send(200, "text/html", renderBoard(await state.board(), { note: state.note(), pins: state.options.pins }),
+        { "content-security-policy": BOARD_CSP });
       if (path === "/board.json") return send(200, "application/json", `${JSON.stringify({ ...(await state.board()), producer: state.lastProducer }, null, 2)}\n`);
       return send(404, "text/plain", "Not found.\n");
     } catch {

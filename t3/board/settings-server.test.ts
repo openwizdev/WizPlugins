@@ -79,10 +79,15 @@ else process.exit(2);
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const call = (path: string, method = "GET", body?: unknown, token?: string, localAddress?: string) =>
+  const call = (path: string, method = "GET", body?: unknown, token?: string, localAddress?: string,
+    extraHeaders: Record<string, string> = {}) =>
     new Promise<{ status: number; text: string }>((ok, fail) => {
       const req = request({ port: address.port, host: "127.0.0.1", localAddress, path, method,
-        headers: { ...(token === undefined ? {} : { [SETTINGS_PAGE_TOKEN_HEADER]: token }), "content-type": "application/json" },
+        headers: {
+          ...(token === undefined ? {} : { [SETTINGS_PAGE_TOKEN_HEADER]: token }),
+          "content-type": "application/json",
+          ...extraHeaders,
+        },
       }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -214,4 +219,21 @@ test("a failed read and a refused write keep the original settings for a safe re
   const retry = await f.call(routes.set.path, "POST", { path: "telemetry", value: true }, token);
   assert.deepEqual(JSON.parse(retry.text), changed);
   assert.equal(JSON.parse(await f.saved()).telemetry, true);
+});
+
+test("oversized settings write requests are refused with 413 before dispatch", async (t) => {
+  const f = await fixture(t);
+  const token = await f.pageToken();
+  const oversized = JSON.stringify({ words: "x".repeat(70 * 1024) });
+  const declared = await f.call(routes.askWiz.path, "POST", oversized, token, undefined,
+    { "content-length": String(Buffer.byteLength(oversized)) });
+  assert.equal(declared.status, 413);
+  assert.equal(JSON.parse(declared.text).kind, "refused");
+
+  const chunked = await f.call(routes.askWiz.path, "POST", oversized, token, undefined,
+    { "transfer-encoding": "chunked" });
+  assert.equal(chunked.status, 413);
+  assert.equal(JSON.parse(chunked.text).kind, "refused");
+  assert.equal(await f.saved(), f.original);
+  assert.deepEqual(await f.calls(), []);
 });
