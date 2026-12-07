@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+script = Path(__file__).resolve().with_name("reader.py")
+command = [sys.executable, "-I", str(script), *sys.argv[1:]]
+if sys.platform == "darwin":
+    profile = "(version 1) (allow default) (deny file-write*) (deny network*) (deny appleevent-send)"
+    command = ["/usr/bin/sandbox-exec", "-p", profile, *command]
+try:
+    os.execv(command[0], command)
+except OSError:
+    print("The text message reader could not start.", file=sys.stderr)
+    sys.exit(1)
