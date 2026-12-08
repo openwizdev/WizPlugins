@@ -622,6 +622,25 @@ class ReleaseCloserTests(unittest.TestCase):
         self.assertEqual(res2.returncode, 0, res2.stderr)
         self.assertEqual(json.loads(res2.stdout.strip())["identity"], {"as": "owner", "login": "synthetic-owner"})
 
+    def test_duplicate_report_link_incomplete_read_and_duplicate_keys_fail_closed(self):
+        # Duplicate Report: line in brief body is ignored
+        st = base_state()
+        st["issues"][PROJECT]["9200"]["body"] = "Report: #9110\n\nReport: #9110"
+        self.write_state(st)
+        res = self.run_close(VERSION)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.read_state()["issues"][PROJECT]["9110"]["state"], "open")
+
+        # Incomplete/corrupt or duplicate-key waiting-on-you.json prevents any write
+        for bad in ('{"schema": "openwiz.customer-loop.v1",', '{"a": 1, "a": 2}'):
+            st2 = base_state()
+            st2["files"][PRIVATE_REPO]["waiting-on-you.json"]["content"] = bad
+            self.write_state(st2)
+            res2 = self.run_close(VERSION)
+            self.assertEqual(res2.returncode, 1)
+            self.assertEqual(self.read_state()["writes"], [])
+            self.assertEqual(self.read_state()["issues"][PROJECT]["9110"]["state"], "open")
+
     def test_usage_errors_exit_2_without_calling_gh(self):
         for args, env in [
             ((), {}),
