@@ -1,0 +1,34 @@
+Baseline: main at 8930d47 with the FD12 proofs added (t3/board/agents.test.ts, t3/board/agents.browser.test.ts) and no other change.
+Command: T3_REQUIRE_BROWSER=1 npm test
+Exit: 1
+
+✖ no agent row is read or drawn before the Agents tab is opened, and the board opens on Needs you
+✖ a stopped T3 shows as unavailable with T3's own error, then recovers
+✖ the rail lists Agents third, after Specs, on the live page only
+✖ no agent row is drawn until the Agents view is asked for; then it shows the agents file and T3's threads
+✖ the Agents view escapes every value and links only to GitHub
+✖ a T3 read that failed shows T3's own error in the Agents view, never zero threads
+✖ Needs you gains the home threads waiting on the owner, and the badge counts them
+✖ the server reads home threads for Needs you and the fleet's threads only when the Agents view is asked for
+✖ a stopped T3 shows T3's own error on both views, the next read recovers, and no file is written
+✖ a T3 that hangs or isn't there is unavailable within the time limit, with a reason
+✖ with T3 off nothing runs t3, and the Agents view shows the agents file alone
+✖ flags: --t3 names the command, --t3-project a fleet project, and either turns the T3 read on
+ℹ tests 63
+ℹ pass 51
+ℹ fail 12
+ℹ skipped 0
+
+Each failure, at its own assertion (the 51 tests that were on main all pass):
+Browser, lazy read: 'Agents is third on the rail': [ 'Needs you', 'Specs', 'Usage' ] !== [ 'Needs you', 'Specs', 'Agents', 'Usage' ]
+Browser, stopped T3: page.waitForFunction timed out waiting for 'T3 threads unavailable: No running T3 Code server' in Needs you (this run waited 30 s; the committed test waits 5 s)
+Rail: [ 'Needs you', 'Specs', 'Usage' ] !== [ 'Needs you', 'Specs', 'Agents', 'Usage' ]
+Agents view, drawn only when asked: 'view agents is drawn' (renderBoard has no Agents view)
+Agents view, escaping: 'view agents is drawn'
+Agents view, failed T3 read: 'view agents is drawn'
+Needs you threads: the view did not match /Threads 2.*Plan the next release.*needs you.*Fix the flaky test.*failed/s
+Server, lazy read: '/ keeps Needs you's home threads' (the server never runs t3)
+Server, stopped T3: 'view agents is drawn' (/board?view=agents answers the plain board)
+Server, hung or absent T3: 'view agents is drawn'
+Server, T3 off: 'view agents is drawn'
+Flags: 'off unless asked for': undefined !== null (parseArgs has no --t3 or --t3-project)
