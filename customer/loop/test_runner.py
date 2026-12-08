@@ -602,6 +602,87 @@ class CustomerLoopPassTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             self.assertEqual(proc.stdout, "")
 
+    def test_owner_yes_verifies_for_good_and_no_keeps_declined(self):
+        waiting = {
+            "schema": SCHEMA,
+            "kind": "waiting-on-you",
+            "entries": [
+                {
+                    "about": "verify",
+                    "identity": {"source": "x", "handle": "synthetic_yes"},
+                    "ledger": {
+                        "schema": CE_SCHEMA,
+                        "kind": "ledger-item",
+                        "id": "item-verify-yes",
+                        "state": {"kind": "Decide", "question": "Verify synthetic_yes on x?", "recommendation": "Asked about export."},
+                    },
+                },
+                {
+                    "about": "verify",
+                    "identity": {"source": "x", "handle": "synthetic_no"},
+                    "ledger": {
+                        "schema": CE_SCHEMA,
+                        "kind": "ledger-item",
+                        "id": "item-verify-no",
+                        "state": {"kind": "Decide", "question": "Verify synthetic_no on x?", "recommendation": "Mentioned product."},
+                    },
+                },
+            ],
+        }
+        self._init_gh(files={
+            "people.json": json.dumps(self._base_people()),
+            "waiting-on-you.json": json.dumps(waiting),
+        })
+        dec_file = self.root / "decisions.json"
+        dec_file.write_text(json.dumps({
+            "item-verify-yes": {"answer": "yes", "name": "Synthetic Yes"},
+            "item-verify-no": {"answer": "no"},
+        }), encoding="utf-8")
+        sweep_file = self.root / "sweep_reask.json"
+        sweep_file.write_text(json.dumps([
+            {"source": "x", "handle": "synthetic_no", "name": "Synthetic No", "mentions_product": True, "reason": "Should not re-propose."}
+        ]), encoding="utf-8")
+        req = {
+            "schema": SCHEMA,
+            "kind": "pass-request",
+            "repository": "synthetic-owner/synthetic-customers",
+            "project": "synthetic-owner/synthetic-product",
+            "connectors": [],
+            "sweep": {"days": 14},
+            "stripe": None,
+        }
+        proc = self._run_pass(req, extra_env={
+            "OPENWIZ_CUSTOMER_DECISIONS": str(dec_file),
+            "OPENWIZ_CUSTOMER_SWEEP_FILE": str(sweep_file),
+        })
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["verified"], 1)
+        self.assertEqual(report["proposed"], 0)
+        gh = json.loads(self.gh_state.read_text(encoding="utf-8"))
+        people = json.loads(gh["files"]["people.json"])
+        self.assertTrue(any(p["verified"].get("decision") == "item-verify-yes" for p in people["verified"]))
+        self.assertTrue(any(i["handle"] == "synthetic_no" for d in people["declined"] for i in d["identities"]))
+        self.assertEqual(json.loads(gh["files"]["waiting-on-you.json"])["entries"], [])
+
+    def test_refuses_state_dir_inside_git_worktree(self):
+        self._init_gh(files={"people.json": json.dumps(self._base_people())})
+        make_fake_connector(self.plugins_root / "connectors/imessage/read", [])
+        git_state = self.root / "git_state"
+        git_state.mkdir(mode=0o700)
+        (git_state / ".git").mkdir()
+        req = {
+            "schema": SCHEMA,
+            "kind": "pass-request",
+            "repository": "synthetic-owner/synthetic-customers",
+            "project": "synthetic-owner/synthetic-product",
+            "connectors": ["imessage"],
+            "sweep": None,
+            "stripe": None,
+        }
+        proc = self._run_pass(req, extra_env={"OPENWIZ_STATE_DIR": str(git_state)})
+        self.assertEqual(proc.returncode, 1)
+
     def test_c8_static_guard_no_send_path_in_customer_loop(self):
         forbidden = re.compile(r"\b(smtplib|osascript|send_message|post_reply|send_reply)\b")
         for path in LOOP_DIR.glob("*.py"):
