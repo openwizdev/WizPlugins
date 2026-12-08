@@ -519,7 +519,6 @@ class FilerTests(unittest.TestCase):
         issue_posts = [c for c in self.read_state()["calls"] if c.get("method") == "POST" and c.get("endpoint", "").endswith("/issues")]
         self.assertEqual(issue_posts, [])
 
-        # Ambiguous match: two open issues match -> refuse to guess, write nothing
         st2 = self.read_state()
         st2["issues"][PROJECT_REPO].append({
             "number": 9002,
@@ -568,7 +567,6 @@ class FilerTests(unittest.TestCase):
                     self.assertNotIn(secret, proc.stdout + proc.stderr)
                 self.assertEqual(self.read_state()["issues"][PROJECT_REPO], [])
 
-        # Missing owner literals file -> literals-unavailable
         proc, recs = self.run_filer(
             base_bug_item(self.people_blob, item="item-unavail-owner"),
             extra_env={"OPENWIZ_PRIVACY_LITERALS": str(self.root / "missing.txt")},
@@ -578,14 +576,12 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(recs[0]["result"]["refusal"], {"rule": "literals-unavailable"})
         self.assertEqual(recs[1]["gate"], {"rule": "literals-unavailable"})
 
-        # Partial verified_literals handoff -> literals-unavailable
         partial = base_bug_item(self.people_blob, item="item-unavail-partial")
         partial["verified_literals"] = partial["verified_literals"][:1]
         proc2, recs2 = self.run_filer(partial)
         self.assertEqual(proc2.returncode, 7)
         self.assertEqual(recs2[1]["gate"], {"rule": "literals-unavailable"})
 
-        # Public people_file repository -> literals-unavailable AND zero writes to that public repo
         st = self.read_state()
         st["repos"][PRIVATE_REPO]["visibility"] = "public"
         st["repos"][PRIVATE_REPO]["private"] = False
@@ -609,14 +605,12 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(held_entries[0]["draft"], bug["draft"])
         self.assertEqual(held_entries[0]["ledger"]["id"], recs[-1]["decide"])
 
-        # Wrong digest still holds
         wrong = base_bug_item(self.people_blob, hold={"first": True, "owner_yes": "0" * 64})
         proc2, recs2 = self.run_filer(wrong)
         self.assertEqual(proc2.returncode, 0)
         self.assertEqual(recs2[-1]["outcome"], "held")
         self.assertEqual(self.read_state()["issues"][PROJECT_REPO], [])
 
-        # Exact digest files
         digest = hashlib.sha256((bug["draft"]["title"] + "\n" + bug["draft"]["body"]).encode("utf-8")).hexdigest()
         approved = base_bug_item(self.people_blob, hold={"first": True, "owner_yes": digest})
         proc3, recs3 = self.run_filer(approved)
@@ -640,7 +634,6 @@ class FilerTests(unittest.TestCase):
                     },
                     hold={"first": True, "owner_yes": None},
                 )
-                # Even when App token service is configured, private advisories fall back to owner login (Jake's ruling)
                 proc, recs = self.run_filer(bug, extra_env={
                     "OPENWIZ_TOKEN_SERVICE": str(self.ts),
                     "OPENWIZ_TOKEN_SERVICE_ROUTE": "local",
@@ -664,7 +657,6 @@ class FilerTests(unittest.TestCase):
                 self.assertEqual(sec_item["ledger"]["state"]["kind"], "Reply")
                 self.assertFalse(sec_item["ledger"]["state"]["sent_by_engine"])
 
-        # Security item still runs privacy gate
         bad_sec = base_bug_item(self.people_blob, item="item-sec-leak", security="yes")
         bad_sec["draft"] = dict(bad_sec["draft"], title="Synthetic Ada saw another account's billing data")
         proc_bad, recs_bad = self.run_filer(bad_sec)
@@ -686,7 +678,6 @@ class FilerTests(unittest.TestCase):
         issue_posts = [c for c in self.read_state()["calls"] if c.get("method") == "POST" and c.get("endpoint") == f"repos/{PROJECT_REPO}/issues"]
         self.assertEqual(issue_posts[0]["token"], app_token)
 
-        # Refused token service falls back cleanly to owner login with one note, no auth login calls
         bug2 = base_bug_item(
             self.people_blob,
             item="item-bug-fb",
@@ -709,7 +700,6 @@ class FilerTests(unittest.TestCase):
 
     def test_lost_create_response_reconciles_by_read_and_partial_write_retries_safely(self):
         # comment-ok: catches: blind double-create on lost response or duplicating/losing private entries on retry.
-        # 0. Lost label create response -> exit 8 uncertain; retry reads label without second POST
         st0 = self.read_state()
         st0["drop_label_create"] = True
         self.write_state(st0)
@@ -723,7 +713,6 @@ class FilerTests(unittest.TestCase):
         lbl_posts = [c for c in self.read_state()["calls"] if c.get("method") == "POST" and c.get("endpoint") == f"repos/{PROJECT_REPO}/labels"]
         self.assertEqual(len(lbl_posts), 1)
 
-        # 1. Lost issue create response -> exit 8 uncertain; retry reads and links without second POST
         st = self.read_state()
         st["drop_issue_create"] = True
         st["issues"][PROJECT_REPO] = []
@@ -736,13 +725,11 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(recs1[-1]["route"], "issue")
         self.assertEqual(recs1[-1]["reconcile"], "read")
 
-        # Simulate partial write failure on retry (waiting-on-you PUT fails once)
         st2 = self.read_state()
         st2["fail_put_once"] = ["waiting-on-you.json"]
         self.write_state(st2)
         proc2, _ = self.run_filer(bug)
         self.assertEqual(proc2.returncode, 1)
-        # Retry again: succeeds cleanly, only 1 issue ever created, 1 draft, existing data preserved
         proc3, recs3 = self.run_filer(bug)
         self.assertEqual(proc3.returncode, 0, proc3.stderr)
         self.assertEqual(recs3[-1]["outcome"], "linked")
@@ -752,7 +739,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(len([e for e in waiting["entries"] if e["ledger"]["id"] == "item-bug-1-link"]), 1)
         self.assertEqual(len([e for e in waiting["entries"] if e["ledger"]["id"] == "item-verify-keep"]), 1)
 
-        # 2. Lost advisory create response -> exit 8 uncertain; retry reads advisories and never double-creates
         st3 = self.read_state()
         st3["drop_advisory_create"] = True
         self.write_state(st3)
@@ -790,7 +776,6 @@ class FilerTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertEqual(recs, [])
 
-        # Truncated open-issues read fails closed without creating anything
         st = self.read_state()
         st["truncate_issues"] = True
         st["calls"] = []
@@ -799,7 +784,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertEqual([c for c in self.read_state()["calls"] if c.get("method") in ("POST", "PUT")], [])
 
-        # Static guard: no send path and no real-looking PII in customer/file/
         source = (HERE / "filer.py").read_text(encoding="utf-8") + (HERE / "file").read_text(encoding="utf-8")
         for forbidden in ("osascript", "smtplib", "sendmail", "urllib.request", "http.client", "auth\", \"login"):
             self.assertNotIn(forbidden, source)

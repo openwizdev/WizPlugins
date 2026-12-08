@@ -1,4 +1,3 @@
-"""Customer loop bug and private security advisory filer (openwiz.customer-loop.v1)."""
 import base64
 import hashlib
 import json
@@ -33,7 +32,6 @@ BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 ISSUE_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*$")
 STOPWORDS = frozenset("a an the on in at to of for with by from is are was were be it its this that when and or".split())
 
-# open-development.v1 text rules
 DECIDERS = ("Jake",)
 THREAD_RE = re.compile(r"\bthr_[A-Za-z0-9][A-Za-z0-9_-]*")
 CLOUD_ID_RE = re.compile(r"\b(?:(?:proj|prj|mch|usr|acct|auto)_[A-Za-z0-9]+|cr_(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}|(?:syn|web)[A-Za-z0-9]*))")
