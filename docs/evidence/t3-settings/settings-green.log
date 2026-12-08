@@ -1,0 +1,23 @@
+✔ the view shows the mock's four parts in order, one value per row, then each listed card in its order (286.693389ms)
+✔ the reviewer dropdown greys out the builder's family with the reason, and reserved accounts appear in no dropdown (2.337943ms)
+✔ unreadable settings, usage or busy counts show unavailable, never zero or a default (1.512481ms)
+✔ a role option writes the chosen choice and keeps the role's saved fallback (0.853683ms)
+✔ the route client sends the page token and the words unchanged, and turns failed reads into unavailable (11.521986ms)
+✔ every value from the settings file and usage reading is escaped (0.741734ms)
+✔ the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view (1.013635ms)
+✔ at 390 and 1440 px the Settings view fits, reads large, writes with a tap, undoes, and asks Wiz (1984.234106ms)
+✔ the view shows the mock's four parts in order, one value per row, then each listed card in its order (16.355166ms)
+✔ the reviewer dropdown greys out the builder's family with the reason, and reserved accounts appear in no dropdown (3.89655ms)
+✔ unreadable settings, usage or busy counts show unavailable, never zero or a default (1.575981ms)
+✔ a role option writes the chosen choice and keeps the role's saved fallback (0.890282ms)
+✔ the route client sends the page token and the words unchanged, and turns failed reads into unavailable (41.895528ms)
+✔ every value from the settings file and usage reading is escaped (3.064417ms)
+✔ the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view (1.952868ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2998.076363
