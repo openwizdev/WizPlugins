@@ -204,3 +204,15 @@ test("every value from the settings file and usage reading is escaped", async ()
   assert.doesNotMatch(html, /<b>x/);
   assert.match(html, /&lt;b&gt;x/);
 });
+
+// catches: the Settings tab missing, out of place after the pins, or shown on pages that don't mount the view.
+test("the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view", async () => {
+  const { renderRail, settingsTab } = await import("./rail.ts");
+  const pins = [{ label: "Docs", url: "https://example.com/" }];
+  const on = renderRail({ pins, needsYouCount: 0, current: "settings", settings: true });
+  assert.deepEqual([...on.matchAll(/data-view="([a-z-]+)"/g)].map(([, key]) => key), ["needs-you", "specs", "settings"]);
+  assert.match(on, /<a class="tab" href="#view-settings" data-view="settings" aria-current="page"><svg[^]*?<span class="label">Settings<\/span><\/a><hr class="rail-rule">/);
+  assert.deepEqual(settingsTab, { key: "settings", label: "Settings" });
+  assert.doesNotMatch(renderRail({ pins, needsYouCount: 0, current: "specs", settings: true }), /data-view="settings" aria-current/);
+  assert.doesNotMatch(renderRail({ pins, needsYouCount: 0, current: "needs-you" }), /settings/i, "existing pages are unchanged");
+});
