@@ -218,3 +218,128 @@ class StoreTest(unittest.TestCase):
             publish.assert_called_once()
         self.assertEqual(list((self.state / "context/transcripts").iterdir()), [])
         self.assertEqual(store.read("transcript"), [])
+
+
+class RecapAndLedgerTest(unittest.TestCase):
+    """Recap and ledger-item buckets from the contract's local store section."""
+
+    KINDS = {
+        "recap": ("recap",),
+        "ledger-item": ("done-link", "done-record", "ticketed", "decide", "reply", "drop"),
+    }
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name) / "state"
+        env = patch.dict(os.environ, {"OPENWIZ_STATE_DIR": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fixtures = json.loads((FIXTURES / "valid.json").read_text())
+
+    def test_contract_recap_and_ledger_items_round_trip_in_their_folders(self):
+        """Catch the new kinds being refused, misfiled or named off the contract digest."""
+        from hashlib import sha256
+
+        for kind, names in self.KINDS.items():
+            records = [self.fixtures[name] for name in names]
+            for record in records:
+                store.write(record)
+            self.assertCountEqual(store.read(kind), records)
+        recap = self.fixtures["recap"]
+        identity = json.dumps(["synthetic-garden", recap["period"]["start"], recap["period"]["end"]],
+                              separators=(",", ":"))
+        self.assertEqual(
+            [path.name for path in (self.state / "context/recaps").iterdir()],
+            [sha256(identity.encode()).hexdigest() + ".json"],
+        )
+        ledger = self.state / "context/ledger"
+        self.assertEqual(len(list(ledger.iterdir())), 6)
+        self.assertIn(sha256(b'["item-4"]').hexdigest() + ".json", os.listdir(ledger))
+        for path in (self.state / "context/recaps", ledger, *ledger.iterdir()):
+            with self.subTest(path=path.name):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
+        self.assertEqual(store.read("transcript"), [])
+
+    def test_contract_broken_recaps_and_ledger_items_are_refused(self):
+        """Catch an unresolved, ambiguous or engine-sent state being stored as closed."""
+        sources = {name for names in self.KINDS.values() for name in names}
+        cases = [case for case in json.loads((FIXTURES / "broken.json").read_text())
+                 if case["valid"] in sources]
+        self.assertGreaterEqual(len(cases), 10, "recap and ledger broken fixtures are missing")
+        extra = [
+            ("backwards-period", "recap", ["period", "end"], "2030-12-31T00:00:00Z"),
+            ("duplicate-citation", "recap", ["citations"], [self.fixtures["recap"]["citations"][0]] * 2),
+            ("blank-text", "recap", ["text"], " \n"),
+            ("issue-not-issue", "ticketed", ["state", "issue"],
+             "https://github.com/synthetic-owner/synthetic-work/pull/3"),
+            ("blank-reason", "drop", ["state", "reason"], "\t"),
+            ("secret-id", "drop", ["id"], "ghp_" + "A" * 36),
+        ]
+        cases += [{"case": c, "valid": v, "at": a, "value": x} for c, v, a, x in extra]
+        for case in cases:
+            record = json.loads(json.dumps(self.fixtures[case["valid"]]))
+            *parents, field = case["at"]
+            target = record
+            for key in parents:
+                target = target[key]
+            if "value" in case:
+                target[field] = case["value"]
+            else:
+                del target[field]
+            with self.subTest(case=case["case"]):
+                with self.assertRaises(store.StoreError):
+                    store.write(record)
+                self.assertFalse(self.state.exists())
+
+    def test_free_text_is_redacted_and_ids_are_kept(self):
+        """Catch recap or ledger prose persisting a secret shape."""
+        secret = "Authorization: Bearer " + "Synthetic" + "OnlyBearer0123456789"
+        cleaned = "Authorization: Bearer [redacted:token]"
+        recap = dict(self.fixtures["recap"], text=secret)
+        reply = json.loads(json.dumps(self.fixtures["reply"]))
+        reply["state"]["draft"] = secret
+        store.write(recap)
+        store.write(reply)
+        self.assertEqual(store.read("recap"), [dict(recap, text=cleaned)])
+        [saved] = store.read("ledger-item")
+        self.assertEqual(saved["state"], dict(reply["state"], draft=cleaned))
+        self.assertEqual(saved["id"], "item-5")
+        self.assertEqual(reply["state"]["draft"], secret, "the caller's record must not change")
+
+    def test_existing_ledger_item_retry_keeps_the_stored_state(self):
+        """Catch a second state for one item id silently replacing the first."""
+        drop = self.fixtures["drop"]
+        name = store.write(drop)
+        path = self.state / "context/ledger" / name
+        before = path.read_bytes()
+        self.assertEqual(store.write(json.loads(json.dumps(drop))), name)
+        changed = dict(self.fixtures["decide"], id=drop["id"])
+        with self.assertRaisesRegex(store.StoreError, "different record already stored"):
+            store.write(changed)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(store.read("ledger-item"), [drop])
+
+    def test_failed_ledger_publish_keeps_existing_items_and_retry_succeeds(self):
+        """Catch a partial write hiding or damaging items already in the ledger."""
+        store.write(self.fixtures["drop"])
+        ledger = self.state / "context/ledger"
+        kept = {path.name: path.read_bytes() for path in ledger.iterdir()}
+        with patch("store.os.link", side_effect=OSError("synthetic publish failure")):
+            with self.assertRaisesRegex(store.StoreError, "safely access"):
+                store.write(self.fixtures["decide"])
+        self.assertEqual({path.name: path.read_bytes() for path in ledger.iterdir()}, kept)
+        store.write(self.fixtures["decide"])
+        self.assertCountEqual(store.read("ledger-item"), [self.fixtures["drop"], self.fixtures["decide"]])
+
+    def test_a_record_in_the_wrong_bucket_fails_the_whole_read(self):
+        """Catch a misplaced recap being returned as a ledger item, or a partial list."""
+        name = store.write(self.fixtures["recap"])
+        store.write(self.fixtures["drop"])
+        ledger = self.state / "context/ledger"
+        misplaced = ledger / name
+        misplaced.write_bytes((self.state / "context/recaps" / name).read_bytes())
+        misplaced.chmod(0o600)
+        with self.assertRaisesRegex(store.StoreError, "filename or kind"):
+            store.read("ledger-item")
+        self.assertEqual(store.read("recap"), [self.fixtures["recap"]])
