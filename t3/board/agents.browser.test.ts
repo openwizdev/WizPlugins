@@ -35,8 +35,7 @@ if (missing && process.env.T3_REQUIRE_BROWSER === "1") throw new Error(`The Agen
 const skip = missing ? `skipped: ${missing}` : false;
 
 const stopped = "No running T3 Code server uses /home/synthetic/.t3. Start T3 Code, then retry.";
-// A stand-in for T3's `t3`, run through its shebang: it logs each call and answers from state.json beside it.
-const fakeSource = `#!/usr/bin/env node
+const fakeT3Source = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs";
 const here = (name) => new URL(name, import.meta.url);
 const project = process.argv[5];
@@ -67,7 +66,7 @@ before(async () => {
   bin = mkdtempSync(join(tmpdir(), "wizbar-fake-t3-"));
   writeHome(home);
   const t3 = join(bin, "t3.mjs");
-  writeFileSync(t3, fakeSource);
+  writeFileSync(t3, fakeT3Source);
   chmodSync(t3, 0o755);
   writeFileSync(join(bin, "calls.log"), "");
   setT3(false);
@@ -114,7 +113,7 @@ test("no agent row is read or drawn before the Agents tab is opened, and the boa
     assert.equal(await view(page), "agents");
     const agents = page.locator("#view-agents");
     await agents.locator(".agent").first().waitFor();
-    assert.ok(fleetReads() > readsBefore, "opening Agents reads the fleet's threads");
+    assert.notEqual(fleetReads(), readsBefore, "opening Agents reads the fleet's threads");
     assert.match(await agents.innerText(), /On specs 3[\s\S]*Reviewer · RD4: review the look[\s\S]*Builder · SR2: the query box[\s\S]*On GitHub 1[\s\S]*Other T3 threads 1[\s\S]*Fleet #20: Search/);
     assert.equal(await agentsTab(page).getAttribute("aria-current"), "page");
     assert.equal(await page.locator("#view-needs-you").isVisible(), false, "one view at a time");
@@ -128,7 +127,7 @@ test("no agent row is read or drawn before the Agents tab is opened, and the boa
     await page.evaluate(() => { document.querySelector("#board header")!.setAttribute("data-old", ""); });
     await page.waitForFunction(() => document.querySelector("#board header[data-old]") === null, undefined, { timeout: 5000 });
     assert.equal(await view(page), "agents", "the open view stays open through a refresh");
-    assert.ok(await agents.locator(".agent").count() > 0, "and keeps its rows");
+    assert.equal(await agents.locator(".agent").count(), 4, "and keeps its rows");
 
     await page.locator('.rail a[data-view="specs"]').click();
     assert.equal(await page.locator("#view-agents, .agent").count(), 0, "leaving Agents takes its rows off the page");

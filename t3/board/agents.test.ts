@@ -17,9 +17,6 @@ const missing: FileRead = { kind: "missing" };
 const stopped = "No running T3 Code server uses /home/synthetic/.t3. Start T3 Code, then retry.";
 const board = (t3: Read<T3Thread[]> | "off" = readT3([JSON.stringify(syntheticThreads(now))]), agents: unknown = syntheticAgents(now)) =>
   buildBoard({ specs: pickSpecs(content(syntheticSpecs(now)), missing, now), agents: readAgents(content(agents), now), t3, now });
-// The seams this ticket adds, read loosely so the red run fails at each claim's assertion instead of at a missing name.
-const t3View = (read: Read<T3Thread[]> | "off"): Board["t3"] =>
-  (boardModule as unknown as { t3View?: (read: Read<T3Thread[]> | "off") => Board["t3"] }).t3View?.(read) ?? { status: "off" };
 const opened = (b: Board, extras: Extras = {}) => renderBoard(b, { ...extras, agents: true });
 const viewOf = (html: string, key: string) => {
   const start = html.indexOf(`<div class="view" id="view-${key}"`);
@@ -90,7 +87,7 @@ test("a T3 read that failed shows T3's own error in the Agents view, never zero 
 });
 
 test("Needs you gains the home threads waiting on the owner, and the badge counts them", () => {
-  const home = t3View(readT3([JSON.stringify(syntheticThreads(now))]));
+  const home = boardModule.t3View(readT3([JSON.stringify(syntheticThreads(now))]));
   const html = renderBoard(board("off"), { threads: home });
   const view = viewOf(html, "needs-you");
   assert.match(view, /Threads 2.*Plan the next release.*needs you.*Fix the flaky test.*failed/s);
@@ -99,24 +96,23 @@ test("Needs you gains the home threads waiting on the owner, and the badge count
   assert.doesNotMatch(html, /id="view-agents"/);
   assert.match(renderPage(board("off"), { refreshSeconds: 15, nonce: "abc", threads: home }), /data-badge="needs-you"><b>3<\/b>/);
 
-  const hostile = t3View(readT3([JSON.stringify([{ ...syntheticThreads(now)[2]!, title: "<script>alert(1)</script>" }])]));
+  const hostile = boardModule.t3View(readT3([JSON.stringify([{ ...syntheticThreads(now)[2]!, title: "<script>alert(1)</script>" }])]));
   assert.match(renderBoard(board("off"), { threads: hostile }), /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 
   const down = viewOf(renderBoard(board("off"), { threads: { status: "unavailable", reason: stopped } }), "needs-you");
   assert.match(down, /T3 threads unavailable: No running T3 Code server/);
   assert.doesNotMatch(down, /Threads 0|No thread is waiting/);
-  assert.match(viewOf(renderBoard(board("off"), { threads: t3View(readT3(["[]"])) }), "needs-you"), /No thread is waiting on you\./);
+  assert.match(viewOf(renderBoard(board("off"), { threads: boardModule.t3View(readT3(["[]"])) }), "needs-you"), /No thread is waiting on you\./);
   assert.doesNotMatch(renderBoard(board("off")), /Threads|T3 threads/, "with T3 off the view is FD1's");
 });
 
-// A stand-in for T3's `t3`, run through its shebang like the real command. state.json beside it says what it answers.
 const folders: string[] = [];
 const servers: ReturnType<typeof serve>[] = [];
 after(() => {
   for (const server of servers) { server.close(); server.closeAllConnections(); }
   for (const folder of folders) rmSync(folder, { recursive: true, force: true });
 });
-const fakeSource = `#!/usr/bin/env node
+const fakeT3Source = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs";
 const here = (name) => new URL(name, import.meta.url);
 const args = process.argv.slice(2);
@@ -128,21 +124,21 @@ if (args.length !== 5 || group !== "thread" || command !== "list" || flag !== "-
   process.exit(2);
 }
 if (state.fail === true || state.fail === project) {
-  process.stderr.write("\\n${stopped}\\nsecond line\\n");
+  process.stderr.write("\\n" + (state.error ?? "${stopped}") + "\\nsecond line\\n");
   process.exit(1);
 }
 if (state.hang === project) setInterval(() => {}, 1000);
 else process.stdout.write(typeof state.raw === "string" ? state.raw : JSON.stringify(state.threads[project] ?? []));
 `;
 
-interface FakeState { fail?: boolean | string; hang?: string; raw?: string; threads: Record<string, unknown[]> }
+interface FakeState { fail?: boolean | string; error?: string; hang?: string; raw?: string; threads: Record<string, unknown[]> }
 async function fixture(extra: Partial<Options> = {}, flags: string[] = []) {
   const home = mkdtempSync(join(tmpdir(), "wizbar-agents-"));
   const bin = mkdtempSync(join(tmpdir(), "wizbar-fake-t3-"));
   folders.push(home, bin);
   writeHome(home);
   const t3 = join(bin, "t3 fake's $HOME.mjs");
-  writeFileSync(t3, fakeSource);
+  writeFileSync(t3, fakeT3Source);
   chmodSync(t3, 0o755);
   const all = syntheticThreads(Date.now());
   const threads = { [home]: [all[2]!, all[5]!], "fleet a": [all[0]!, all[1]!, all[3]!], "fleet-b": [all[4]!, all[6]!, all[1]!] };
@@ -200,8 +196,19 @@ test("a stopped T3 shows T3's own error on both views, the next read recovers, a
   assert.doesNotMatch(partial, /Other T3 threads|Builder · SR2/, "never the threads of the projects that did answer, as if they were all");
   assert.match(viewOf(await get("/board"), "needs-you"), /Threads 1.*Plan the next release/s, "Needs you reads only the home project, which answers");
 
-  set({ raw: "[{\"threadId\":" });
-  assert.match(viewOf(await get("/board?view=agents"), "agents"), /T3 threads unavailable: the answer of t3 thread list could not be read/);
+  for (const raw of ["[{\"threadId\":", "{\"error\":\"T3 Code is starting\"}", ""]) {
+    set({ raw });
+    const unread = viewOf(await get("/board?view=agents"), "agents");
+    assert.match(unread, /T3 threads unavailable: the answer of t3 thread list could not be read/, `a zero exit that answers ${JSON.stringify(raw)}`);
+    assert.doesNotMatch(unread, /Other T3 threads|No live agents/);
+  }
+
+  for (const error of [`token ${["ghp", "0123456789abcdefghij"].join("_")} refused`, "bad \u001b[31mcolour", "x".repeat(40)]) {
+    set({ fail: true, error });
+    const guarded = await get("/board?view=agents");
+    assert.match(viewOf(guarded, "agents"), /T3 threads unavailable: t3 thread list failed with exit code 1<\/p>/, "a line that could hold a secret is never shown");
+    assert.doesNotMatch(guarded, /ghp_|colour|x{40}/);
+  }
 
   set({});
   assert.match(viewOf(await get("/board?view=agents"), "agents"), /Other T3 threads 1.*Fleet #20: Search/s, "the next read works again");
@@ -212,9 +219,8 @@ test("a stopped T3 shows T3's own error on both views, the next read recovers, a
 test("a T3 that hangs or isn't there is unavailable within the time limit, with a reason", async () => {
   const hung = await fixture({ t3TimeoutMs: 400 });
   hung.set({ hang: "fleet a" });
-  const started = Date.now();
   assert.match(viewOf(await hung.get("/board?view=agents"), "agents"), /T3 threads unavailable: t3 thread list took longer than 0\.4 seconds/);
-  assert.ok(Date.now() - started < 4000, "the projects are read side by side, so the limit is for the whole read");
+  assert.deepEqual(hung.calls().sort(), ["fleet a", "fleet-b", hung.home].sort(), "every project was asked while one hung: they are read side by side");
   assert.match(viewOf(await hung.get("/board"), "needs-you"), /Threads 1/);
 
   const absent = await fixture({ t3: join(tmpdir(), "wizbar-no-such-t3") });

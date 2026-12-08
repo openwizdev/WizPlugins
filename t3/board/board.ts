@@ -262,6 +262,23 @@ function tallier() {
   };
 }
 
+export function t3View(read: Read<T3Thread[]> | "off", onSpec: ReadonlySet<string> = new Set()): Board["t3"] {
+  if (read === "off") return { status: "off" };
+  if (read.status === "unavailable") return read;
+  const row = (t: T3Thread): ThreadRow => ({ title: t.title, look: threadLook(t), model: t.model, updatedAt: Date.parse(t.updatedAt) });
+  const newest = (a: ThreadRow, b: ThreadRow) => b.updatedAt - a.updatedAt;
+  const open = read.value.filter((t) => !t.settled);
+  return {
+    status: "ready",
+    pinned: open.filter((t) => t.pinned).map(row).sort(newest),
+
+    needsYou: open.filter((t) => !t.pinned && !t.snoozed && titleRef(t.title).kind !== "fleet")
+      .map(row).filter((r) => r.look === "needs-you" || r.look === "failed").sort(newest),
+
+    running: open.filter((t) => !onSpec.has(t.threadId) && threadLook(t) === "running").map(row).sort(newest),
+  };
+}
+
 export function buildBoard(input: {
   specs: Read<SpecsFile>; agents: Read<AgentsFile>; t3: Read<T3Thread[]> | "off"; now: number;
   requests?: Read<Requests>;
@@ -360,24 +377,7 @@ export function buildBoard(input: {
     specs = { status: "ready", generatedAt: Date.parse(file.generatedAt), rule: specsRule(sorted), needsYou: sorted.reduce((n, r) => n + r.needsYou, 0), rows: sorted };
   }
 
-  const threadRow = (t: T3Thread): ThreadRow => ({ title: t.title, look: threadLook(t), model: t.model, updatedAt: Date.parse(t.updatedAt) });
-  const newest = (a: ThreadRow, b: ThreadRow) => b.updatedAt - a.updatedAt;
-  let t3: Board["t3"];
-  if (input.t3 === "off") t3 = { status: "off" };
-  else if (input.t3.status === "unavailable") t3 = input.t3;
-  else {
-    const open = threads.filter((t) => !t.settled);
-    t3 = {
-      status: "ready",
-      pinned: open.filter((t) => t.pinned).map(threadRow).sort(newest),
-
-      needsYou: open.filter((t) => !t.pinned && !t.snoozed && titleRef(t.title).kind !== "fleet")
-        .map(threadRow).filter((r) => r.look === "needs-you" || r.look === "failed").sort(newest),
-
-      running: open.filter((t) => !onSpec.has(t.threadId) && threadLook(t) === "running").map(threadRow).sort(newest),
-    };
-  }
-
+  const t3 = t3View(input.t3, onSpec);
   const requests: Read<Requests> = input.requests ?? { status: "unavailable", reason: "no producer run yet" };
   const anySource = input.agents.status === "ready" || (input.t3 !== "off" && input.t3.status === "ready");
   return {

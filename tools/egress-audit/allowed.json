@@ -140,7 +140,7 @@
   {
     "path": "t3/board/render.ts",
     "call": "fetch",
-    "site": "2030bb2ac8fd6139-1",
+    "site": "adc207e33ea179a0-1",
     "reason": "owner-started: refresh the board the owner opened against its own server"
   },
   {
@@ -148,6 +148,12 @@
     "call": "node (delegated script)",
     "site": "f9192f5702d60244-1",
     "reason": "owner-started: run the configured specs producer when the owner starts the board"
+  },
+  {
+    "path": "t3/board/server.ts",
+    "call": "process (delegated command)",
+    "site": "e3f229812707d2ec-1",
+    "reason": "owner-started: read T3's thread list through the t3 command the owner configured when starting the board"
   },
   {
     "path": "t3/board/server.ts",
