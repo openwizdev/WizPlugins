@@ -1,7 +1,8 @@
-"""Local, owner-only storage for context engine source records."""
+"""Local, owner-only storage for context engine records."""
 
 from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 from hashlib import sha256
 import json
 import os
@@ -20,7 +21,19 @@ SCHEMA = "openwiz.context-engine.v1"
 BUCKETS = {
     "transcript": ("transcripts", ("source", "conversation", "message_id")),
     "saved-post": ("saved-posts", ("source", "post_id", "action")),
+    "recap": ("recaps", ("pillar", "period.start", "period.end")),
+    "ledger-item": ("ledger", ("id",)),
 }
+STATES = {
+    "Done": {"proof"},
+    "Ticketed": {"issue"},
+    "Decide": {"question", "recommendation"},
+    "Reply": {"draft", "approval", "sent_by_engine"},
+    "Drop": {"reason"},
+}
+SLUG = re.compile(r"[a-z][a-z0-9-]{0,63}")
+LINK = re.compile(r"https://[^/?#\s@]+(?:[/?#][^\s]*)?")
+ISSUE = re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*")
 
 KEY = re.compile(
     r"-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----\r?\n"
@@ -62,13 +75,103 @@ def _is_id(value):
     return isinstance(value, str) and re.fullmatch(r"[^\x00-\x1f\x7f]+", value) and not _has_secret(value)
 
 
+def _is_link(value, pattern=LINK):
+    return isinstance(value, str) and pattern.fullmatch(value) and not _has_secret(value)
+
+
+def _text(value, redact):
+    if not isinstance(value, str):
+        raise StoreError("expected string context record fields")
+    if redact:
+        value = _redact(value)
+    if _has_secret(value):
+        raise StoreError("known secret shape in context record")
+    if not re.search(r"\S", value):
+        raise StoreError("expected nonempty context record text")
+    return value
+
+
+def _utc(value):
+    try:
+        if not isinstance(value, str) or not TIME.fullmatch(value):
+            raise ValueError
+        date.fromisoformat(value[:10])
+    except ValueError:
+        raise StoreError("invalid UTC time") from None
+    return value[:19], Decimal("0" + value[19:-1])
+
+
+def _recap(record, redact):
+    fields = {"schema", "kind", "pillar", "period", "text", "citations"}
+    if record.keys() != fields or record["schema"] != SCHEMA:
+        raise StoreError("invalid context record fields or schema")
+    if not isinstance(record["pillar"], str) or not SLUG.fullmatch(record["pillar"]):
+        raise StoreError("invalid pillar slug")
+    period = record["period"]
+    if not isinstance(period, dict) or period.keys() != {"start", "end"}:
+        raise StoreError("invalid recap period")
+    if _utc(period["start"]) >= _utc(period["end"]):
+        raise StoreError("recap period must start before it ends")
+    record["period"] = dict(period)
+    record["text"] = _text(record["text"], redact)
+    refs = record["citations"]
+    if not isinstance(refs, list) or not refs:
+        raise StoreError("expected transcript citations")
+    refs = [dict(ref) if isinstance(ref, dict) else ref for ref in refs]
+    if any(
+        not isinstance(ref, dict) or ref.keys() != {"source", "conversation", "message_id"}
+        or not isinstance(ref["source"], str) or not SLUG.fullmatch(ref["source"])
+        or not _is_id(ref["conversation"]) or not _is_id(ref["message_id"])
+        for ref in refs
+    ):
+        raise StoreError("expected transcript citations")
+    if len({(ref["source"], ref["conversation"], ref["message_id"]) for ref in refs}) != len(refs):
+        raise StoreError("duplicate transcript citation")
+    record["citations"] = refs
+    return record
+
+
+def _ledger_item(record, redact):
+    if record.keys() != {"schema", "kind", "id", "state"} or record["schema"] != SCHEMA:
+        raise StoreError("invalid context record fields or schema")
+    if not _is_id(record["id"]):
+        raise StoreError("invalid or secret-bearing identity")
+    state = record["state"]
+    kind = state.get("kind") if isinstance(state, dict) else None
+    if not isinstance(kind, str) or kind not in STATES or state.keys() != {"kind", *STATES[kind]}:
+        raise StoreError("expected exactly one closed ledger state")
+    state = dict(state)
+    if kind == "Done":
+        proof = state["proof"]
+        if not isinstance(proof, dict) or not (
+            (proof.keys() == {"link"} and _is_link(proof["link"]))
+            or (proof.keys() == {"record"} and _is_id(proof["record"]))
+        ):
+            raise StoreError("expected one Done proof link or record")
+        state["proof"] = dict(proof)
+    elif kind == "Ticketed":
+        if not _is_link(state["issue"], ISSUE):
+            raise StoreError("expected a GitHub issue link")
+    elif kind == "Reply":
+        if state["approval"] not in ("pending", "approved", "declined") or state["sent_by_engine"] is not False:
+            raise StoreError("invalid reply approval or sent flag")
+    for field in STATES[kind] & {"question", "recommendation", "draft", "reason"}:
+        state[field] = _text(state[field], redact)
+    record["state"] = state
+    return record
+
+
 def _validated(record, *, redact=False):
     if not isinstance(record, dict):
         raise StoreError("expected a context record object")
     record = dict(record)
     kind = record.get("kind")
     if not isinstance(kind, str) or kind not in BUCKETS:
-        raise StoreError("unknown source record kind")
+        raise StoreError("unknown context record kind")
+    if kind == "recap":
+        return _recap(record, redact)
+    if kind == "ledger-item":
+        return _ledger_item(record, redact)
     _, identity = BUCKETS[kind]
     fields = {"schema", "kind", "author", "time", "text", *identity}
     fields.add("attachments" if kind == "transcript" else "link")
@@ -114,7 +217,13 @@ def _validated(record, *, redact=False):
 
 def _filename(record):
     _, fields = BUCKETS[record["kind"]]
-    identity = json.dumps([record[field] for field in fields], ensure_ascii=False, separators=(",", ":"))
+    values = []
+    for field in fields:
+        value = record
+        for key in field.split("."):
+            value = value[key]
+        values.append(value)
+    identity = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
     return sha256(identity.encode("utf-8")).hexdigest() + ".json"
 
 
@@ -185,7 +294,7 @@ def _directory(path, *, create, private_from):
 @contextmanager
 def _bucket(kind, *, create):
     if not isinstance(kind, str) or kind not in BUCKETS:
-        raise StoreError("unknown source record kind")
+        raise StoreError("unknown context record kind")
     try:
         root = _state_dir().resolve() / "context"
         path = root / BUCKETS[kind][0]
@@ -235,7 +344,7 @@ def _check_retry(directory, name, record):
 
 
 def write(record):
-    """Persist a transcript or saved post and return its digest filename."""
+    """Persist a transcript, saved post, recap or ledger item and return its digest filename."""
     record = _validated(record, redact=True)
     try:
         name = _filename(record)
