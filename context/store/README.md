@@ -1,7 +1,7 @@
 # Local context store
 
-The store implements the transcript and saved-post records from the
-[context engine contract](https://github.com/openwizdev/OpenWiz/blob/main/contracts/context-engine.v1.md).
+The store implements the transcript, saved-post, recap and ledger-item
+records from the [context engine contract](https://github.com/openwizdev/OpenWiz/blob/main/contracts/context-engine.v1.md).
 It runs locally with Python 3.9+ on Linux and macOS.
 
 ## Write a connector
@@ -33,8 +33,35 @@ messages = read("transcript")
 saved_posts = read("saved-post")
 ```
 
+## Write recaps and ledger items
+
+The closer writes one `recap` per pillar and period, and one `ledger-item`
+per item `id` with exactly one closed state (Done, Ticketed, Decide, Reply or
+Drop), using the contract's fields:
+
+```python
+write({
+    "schema": "openwiz.context-engine.v1",
+    "kind": "ledger-item",
+    "id": "item-6",
+    "state": {"kind": "Drop", "reason": "Synthetic duplicate."},
+})
+
+recaps = read("recap")
+items = read("ledger-item")
+```
+
+A recap's identity is its pillar and period start and end; a ledger item's
+is its `id`. The store refuses a backwards period, empty or duplicate
+citations, a missing or extra state field, several states, a Ticketed link
+that is not a GitHub issue and a Reply with `sent_by_engine` other than
+`false`. It redacts the recap `text` and the ledger `question`,
+`recommendation`, `draft` and `reason`. A different state for a stored item
+`id` raises `StoreError` and keeps the stored file. The
+[ledger counter](../ledger/README.md) reads the same `ledger/` folder.
+
 `write(record)` returns the digest filename. It redacts recognized secret
-material in `text` and `author` before writing. An identical retry returns
+material in source `text` and `author` before writing. An identical retry returns
 the same filename. A different record with that identity raises `StoreError`
 and preserves the previous file. Invalid or unsafe records and locations
 also raise `StoreError`.
@@ -43,8 +70,8 @@ also raise `StoreError`.
 store returns an empty list. An unsafe location or unreadable record raises
 `StoreError`. Reads never create directories.
 
-The store uses `context/transcripts/` and `context/saved-posts/` under the
-OpenWiz state directory. `OPENWIZ_STATE_DIR` can set an absolute state path.
+The store uses `context/transcripts/`, `context/saved-posts/`,
+`context/recaps/` and `context/ledger/` under the OpenWiz state directory. `OPENWIZ_STATE_DIR` can set an absolute state path.
 Otherwise macOS uses `~/Library/Application Support/openwiz` and Linux uses
 `$XDG_STATE_HOME/openwiz` or `~/.local/state/openwiz`. All store directories
 use mode `0700` and record files use `0600`. Git repositories, including
