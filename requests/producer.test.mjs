@@ -76,14 +76,14 @@ async function run(dir, table, { version = "openwiz 0.2.0\n", budget = 50, extra
 test("every stage is read from its record, through working on the install", async () => sandbox(async (dir) => {
   const { saved, calls } = await run(dir, fullTable());
   assert.equal(saved.requests.length, 1);
-  const t = saved.requests[0];
+  const t = saved.requests[0].tracker, stages = saved.requests[0].stages;
   assert.equal(t.stage, "working-on-install");
   assert.deepEqual(t.evidence, { version: "0.2.0", installed_version: "0.2.0" });
-  assert.deepEqual(t.stages.map((s) => s.stage), ["submitted", "triaged", "building", "pull-request", "reviewed", "merged", "released", "working-on-install"]);
-  assert.deepEqual(t.stages[1].evidence, { verdict_comment: 101, verdict: "approved" });
-  assert.deepEqual(t.stages[2].evidence, { ticket: { repo: R, number: 20 }, builder_status_comment: 201 });
-  assert.deepEqual(t.stages[4].evidence, { pull_request: { repo: R, number: 30 }, head: HEAD, review_comment: 301 });
-  assert.deepEqual(t.stages[6].evidence, { merge_commit: MERGE, version: "0.2.0" });
+  assert.deepEqual(stages.map((s) => s.stage), ["submitted", "triaged", "building", "pull-request", "reviewed", "merged", "released", "working-on-install"]);
+  assert.deepEqual(stages[1].evidence, { verdict_comment: 101, verdict: "approved" });
+  assert.deepEqual(stages[2].evidence, { ticket: { repo: R, number: 20 }, builder_status_comment: 201 });
+  assert.deepEqual(stages[4].evidence, { pull_request: { repo: R, number: 30 }, head: HEAD, review_comment: 301 });
+  assert.deepEqual(stages[6].evidence, { merge_commit: MERGE, version: "0.2.0" });
   assert.deepEqual(t.activity, { agent: "reviewer", harness: "Synthetic Harness", step: "Reviewing the exact head.", time: "2026-12-02T12:00:00Z" });
   assert.deepEqual(t.diff, { title: "#20: Show the sample configuration", files_changed: 3, additions: 40, deletions: 5, top_files: ["docs/b.md", "docs/c.md", "docs/a.md"] });
   assert.deepEqual(t.eta, { kind: "unavailable", reason: "unknown-position" });
@@ -95,19 +95,19 @@ test("every stage is read from its record, through working on the install", asyn
 
 test("an install below the containing release stops at released", async () => sandbox(async (dir) => {
   const { saved } = await run(dir, fullTable(), { version: "openwiz 0.2.0-rc.1\n" });
-  assert.equal(saved.requests[0].stage, "released");
+  assert.equal(saved.requests[0].tracker.stage, "released");
   assert.equal(saved.installed_version, "0.2.0-rc.1");
 }));
 
 test("a release that does not contain the merge is not released", async () => sandbox(async (dir) => {
   const { saved } = await run(dir, fullTable({ [`repos/${R}/compare/${MERGE}...v0.2.0`]: ok({ status: "behind" }), [`repos/${R}/compare/${MERGE}...v0.3.0`]: ok({ status: "diverged" }) }));
-  assert.equal(saved.requests[0].stage, "merged");
+  assert.equal(saved.requests[0].tracker.stage, "merged");
 }));
 
 test("an approval at an older head does not count as reviewed", async () => sandbox(async (dir) => {
   const { saved } = await run(dir, fullTable({ [`repos/${R}/issues/30/comments?per_page=100`]: ok([{ id: 301, user: { login: BOT }, body: `VERDICT: APPROVE at ${"c".repeat(40)}` }]) }));
-  assert.equal(saved.requests[0].stage, "pull-request");
-  assert.equal(saved.requests[0].diff.files_changed, 3);
+  assert.equal(saved.requests[0].tracker.stage, "pull-request");
+  assert.equal(saved.requests[0].tracker.diff.files_changed, 3);
 }));
 
 test("untrusted verdicts and notes are ignored, and activity and diff are absent, never invented", async () => sandbox(async (dir) => {
@@ -115,7 +115,7 @@ test("untrusted verdicts and notes are ignored, and activity and diff are absent
     [`repos/${R}/issues/10/comments?per_page=100`]: ok([triage(101, "approved", LOGIN)]),
     [`repos/${R}/issues/20/comments?per_page=100`]: ok([note(201, "builder", "Spoofed.", "2026-12-02T10:00:00Z", LOGIN)]),
   }));
-  const t = saved.requests[0];
+  const t = saved.requests[0].tracker;
   assert.equal(t.stage, "submitted");
   assert.deepEqual(t.evidence, { issue: { repo: R, number: 10 } });
   assert.equal("activity" in t, false);
@@ -124,14 +124,14 @@ test("untrusted verdicts and notes are ignored, and activity and diff are absent
 
 test("a trusted ticket with no status note is triaged only, with no activity", async () => sandbox(async (dir) => {
   const { saved } = await run(dir, fullTable({ [`repos/${R}/issues/20/comments?per_page=100`]: ok([]) }));
-  assert.equal(saved.requests[0].stage, "triaged");
-  assert.equal("activity" in saved.requests[0], false);
+  assert.equal(saved.requests[0].tracker.stage, "triaged");
+  assert.equal("activity" in saved.requests[0].tracker, false);
 }));
 
 test("a retried filing with the same operation marker is one request, the oldest issue", async () => sandbox(async (dir) => {
   const { saved } = await run(dir, fullTable({ [`repos/${R}/issues?creator=${LOGIN}&state=all&per_page=100`]: ok([issue(11, undefined, "2026-12-01T00:05:00Z"), issue(10), issue(12, "Not a request"), { ...issue(13), pull_request: {} }]) }));
-  assert.deepEqual(saved.requests.map((r) => r.request), [{ repo: R, number: 10 }]);
-  assert.equal(saved.requests[0].stage, "working-on-install");
+  assert.deepEqual(saved.requests.map((r) => r.tracker.request), [{ repo: R, number: 10 }]);
+  assert.equal(saved.requests[0].tracker.stage, "working-on-install");
 }));
 
 test("the producer stays within its request budget and keeps the saved file on a short read", async () => sandbox(async (dir) => {
@@ -145,7 +145,7 @@ test("the producer stays within its request budget and keeps the saved file on a
   assert.equal(await fs.readFile(path.join(first.home, ".openwiz", "unrelated.json"), "utf8"), "{\"keep\":true}\n");
   // A safe retry with room in the budget replaces the file.
   const retry = await run(dir, fullTable(), { budget: 50 });
-  assert.equal(retry.saved.requests[0].stage, "working-on-install");
+  assert.equal(retry.saved.requests[0].tracker.stage, "working-on-install");
 }));
 
 test("a failed GitHub read writes nothing and reports why", async () => sandbox(async (dir) => {
@@ -163,7 +163,7 @@ test("the producer never writes to GitHub", async () => sandbox(async (dir) => {
 test("an unreadable installed version stops at released without failing the run", async () => sandbox(async (dir) => {
   const { saved, error } = await run(dir, fullTable(), { version: "not a version\n" });
   assert.equal(error, undefined);
-  assert.equal(saved.requests[0].stage, "released");
+  assert.equal(saved.requests[0].tracker.stage, "released");
   assert.equal(saved.installed_version, null);
 }));
 
@@ -175,7 +175,7 @@ test("WizMarket requests stop at released: no install stream links them", async 
   moved[`repos/${M}/issues/10/comments?per_page=100`] = ok([triage(101, "market-item", BOT, { repo: M, number: 20 })]);
   moved[`repos/${M}/issues/20/timeline?per_page=100`] = ok([{ event: "cross-referenced", source: { issue: { number: 30, pull_request: {}, repository: { full_name: M } } } }]);
   const { saved } = await run(dir, moved, { extraArgs: { repos: [M] } });
-  assert.equal(saved.requests[0].stage, "released");
+  assert.equal(saved.requests[0].tracker.stage, "released");
 }));
 
 test("the ETA is labelled an estimate, and unavailable, never zero, without throughput", () => {
@@ -191,3 +191,11 @@ test("arguments are checked before any read", () => {
   assert.throws(() => parseArgs(["--bogus"]), /Unknown argument/);
   assert.deepEqual(parseArgs(["--home", "/tmp/h", "--repo", R, "--budget", "9"]).repos, [R]);
 });
+
+test("a slow gh hits the run's time budget and writes nothing", async () => sandbox(async (dir) => {
+  const table = fullTable();
+  table[`repos/${R}/issues/10/comments?per_page=100`] = { body: [triage(101, "approved")], sleep: 1500 };
+  const { error, saved } = await run(dir, table, { extraArgs: { deadlineMs: 1000 } });
+  assert.match(String(error?.message), /could not be read|time budget/);
+  assert.equal(saved, null);
+}));
