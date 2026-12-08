@@ -85,6 +85,8 @@ test("serves the board from the producer's files, on loopback only", async () =>
   assert.match(page.body, /<a class="tab pin" href="https:\/\/example\.slack\.com\/" target="_blank" rel="noopener noreferrer">/);
 
   const fragment = await get(port, "/board");
+  assert.equal(fragment.headers["content-security-policy"],
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   assert.match(fragment.body, /^<header>/);
   assert.doesNotMatch(fragment.body, /<script/);
   assert.doesNotMatch(fragment.body, /<nav/, "the rail stays put while the board refreshes");
