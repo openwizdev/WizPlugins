@@ -1,0 +1,87 @@
+✔ every stage is read from its record, through working on the install (<ms>)
+✔ an install below the containing release stops at released (<ms>)
+✔ a release that does not contain the merge is not released (<ms>)
+✔ an approval at an older head does not count as reviewed (<ms>)
+✔ untrusted verdicts and notes are ignored, and activity and diff are absent, never invented (<ms>)
+✔ a trusted ticket with no status note is triaged only, with no activity (<ms>)
+✔ a retried filing with the same operation marker is one request, the oldest issue (<ms>)
+✔ the producer stays within its request budget and keeps the saved file on a short read (<ms>)
+✔ a failed GitHub read writes nothing and reports why (<ms>)
+✔ the producer never writes to GitHub (<ms>)
+✔ an unreadable installed version stops at released without failing the run (<ms>)
+✔ WizMarket requests stop at released: no install stream links them (<ms>)
+✔ the ETA is labelled an estimate, and unavailable, never zero, without throughput (<ms>)
+✔ arguments are checked before any read (<ms>)
+✔ a slow gh hits the run's time budget and writes nothing (<ms>)
+✖ a scope repository with no fleet settings file is skipped and the others are still written (<ms>)
+✔ a fleet settings file the tree still lists keeps the saved file and every other file unchanged (<ms>)
+✔ a truncated tree keeps the saved file and every other file unchanged (<ms>)
+✔ an unreadable tree keeps the saved file and every other file unchanged (<ms>)
+✔ a failed read of the first repository's fleet settings keeps the saved file and every other file unchanged (<ms>)
+✖ the check for a missing fleet settings file counts against the request budget (<ms>)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 19
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8387.88901
+
+✖ failing tests:
+
+test at requests/producer.test.mjs:215:1
+✖ a scope repository with no fleet settings file is skipped and the others are still written (<ms>)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + Error: Fleet settings of openwizdev/wizmarket could not be read.
+  +     at check (file://<repo>/requests/producer.mjs:79:11)
+  +     at Object.get (file://<repo>/requests/producer.mjs:84:53)
+  +     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+  +     at async produceRequests (file://<repo>/requests/producer.mjs:204:18)
+  +     at async run (file://<repo>/requests/producer.test.mjs:70:18)
+  +     at async file://<repo>/requests/producer.test.mjs:216:35
+  +     at async sandbox (file://<repo>/requests/producer.test.mjs:17:16)
+  +     at async Test.run (node:internal/test_runner/test:1409:7)
+  +     at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  - undefined
+  
+      at file://<repo>/requests/producer.test.mjs:217:10
+      at async sandbox (file://<repo>/requests/producer.test.mjs:17:16)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: Fleet settings of openwizdev/wizmarket could not be read.
+        at check (file://<repo>/requests/producer.mjs:79:11)
+        at Object.get (file://<repo>/requests/producer.mjs:84:53)
+        at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at async produceRequests (file://<repo>/requests/producer.mjs:204:18)
+        at async run (file://<repo>/requests/producer.test.mjs:70:18)
+        at async file://<repo>/requests/producer.test.mjs:216:35
+        at async sandbox (file://<repo>/requests/producer.test.mjs:17:16)
+        at async Test.run (node:internal/test_runner/test:1409:7)
+        at async Test.processPendingSubtests (node:internal/test_runner/test:974:7),
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at requests/producer.test.mjs:239:1
+✖ the check for a missing fleet settings file counts against the request budget (<ms>)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /request budget/. Input:
+  
+  'Fleet settings of openwizdev/wizmarket could not be read.'
+  
+      at file://<repo>/requests/producer.test.mjs:241:10
+      at async sandbox (file://<repo>/requests/producer.test.mjs:17:16)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Fleet settings of openwizdev/wizmarket could not be read.',
+    expected: /request budget/,
+    operator: 'match',
+    diff: 'simple'
+  }

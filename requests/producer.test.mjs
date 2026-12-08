@@ -199,3 +199,46 @@ test("a slow gh hits the run's time budget and writes nothing", async () => sand
   assert.match(String(error?.message), /could not be read|time budget/);
   assert.equal(saved, null);
 }));
+
+const M = "openwizdev/wizmarket";
+const fleetMd = { body: { content: Buffer.from(`## GitHub identity\n\n| Role | Logins |\n| --- | --- |\n| Record authors | \`${BOT}\` |\n`).toString("base64") } };
+const notFound = { raw: "HTTP/1.1 404 Not Found\r\n\r\n{\"message\":\"Not Found\"}", status: 1 };
+const tree = (paths, truncated = false) => ok({ truncated, tree: paths.map((p) => ({ path: p, type: "blob" })) });
+const scoped = (extra) => fullTable({
+  [`repos/${R}/contents/docs/agents/fleet.md`]: fleetMd,
+  [`repos/${M}/contents/docs/agents/fleet.md`]: notFound,
+  [`repos/${M}/git/trees/HEAD?recursive=1`]: tree(["README.md", "docs/guide.md"]),
+  ...extra,
+});
+const both = { extraArgs: { repos: [R, M], recordAuthors: null } };
+
+test("a scope repository with no fleet settings file is skipped and the others are still written", async () => sandbox(async (dir) => {
+  const { error, saved, calls } = await run(dir, scoped(), both);
+  assert.equal(error, undefined);
+  assert.deepEqual(saved.requests.map((r) => [r.tracker.request, r.tracker.stage]), [[{ repo: R, number: 10 }, "working-on-install"]]);
+  assert.ok(!calls.some((c) => c.at(-1).startsWith(`repos/${M}/issues`)));
+}));
+
+for (const [name, extra, reason] of [
+  ["a fleet settings file the tree still lists", { [`repos/${M}/git/trees/HEAD?recursive=1`]: tree(["docs/agents/fleet.md"]) }, /Fleet settings of openwizdev\/wizmarket could not be read/],
+  ["a truncated tree", { [`repos/${M}/git/trees/HEAD?recursive=1`]: tree(["README.md"], true) }, /Fleet settings of openwizdev\/wizmarket could not be read/],
+  ["an unreadable tree", { [`repos/${M}/git/trees/HEAD?recursive=1`]: { raw: "HTTP/1.1 502 Bad Gateway\r\n\r\n{}", status: 1 } }, /Fleet settings of openwizdev\/wizmarket could not be read/],
+  ["a failed read of the first repository's fleet settings", { [`repos/${R}/contents/docs/agents/fleet.md`]: { raw: "HTTP/1.1 502 Bad Gateway\r\n\r\n{}", status: 1 }, [`repos/${R}/git/trees/HEAD?recursive=1`]: tree(["docs/agents/fleet.md"]) }, /Fleet settings of openwizdev\/openwiz could not be read/],
+]) {
+  test(`${name} keeps the saved file and every other file unchanged`, async () => sandbox(async (dir) => {
+    const first = await run(dir, fullTable());
+    await fs.writeFile(path.join(first.home, ".openwiz", "unrelated.json"), "{\"keep\":true}\n");
+    const before = await fs.readFile(first.file, "utf8");
+    const { error } = await run(dir, scoped(extra), both);
+    assert.match(String(error?.message), reason);
+    assert.equal(await fs.readFile(first.file, "utf8"), before);
+    assert.equal(await fs.readFile(path.join(first.home, ".openwiz", "unrelated.json"), "utf8"), "{\"keep\":true}\n");
+  }));
+}
+
+test("the check for a missing fleet settings file counts against the request budget", async () => sandbox(async (dir) => {
+  const { error, saved, calls } = await run(dir, scoped(), { budget: 4, extraArgs: both.extraArgs });
+  assert.match(String(error?.message), /request budget/);
+  assert.equal(calls.length, 4);
+  assert.equal(saved, null);
+}));
