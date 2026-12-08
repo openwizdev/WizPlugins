@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
-import { buildBoard, pickSpecs, readAgents, readRequests, type Board, type FileRead, type Read, type Requests } from "./board.ts";
+import { buildBoard, pickSpecs, readAgents, readRequests, readT3, t3View, type Board, type FileRead, type Read, type Requests, type T3Thread } from "./board.ts";
 import { parsePin, type Pin } from "./rail.ts";
 import { renderBoard, renderPage } from "./render.ts";
 import {
@@ -18,16 +18,18 @@ import {
 export interface Options {
   home: string; port: number; repos: string[]; every: number; producer: string; producerArgs: string[];
   refresh: number; once: "html" | "json" | null; pins: Pin[];
+  t3: string | null; t3Projects: string[]; t3TimeoutMs: number;
 }
 
 const usage = `usage: node t3/board/server.ts --home <factory home> [--repo owner/name ...] [--every <minutes>]
   [--gh <path>] [--author <login> ...] [--run-map 'owner/name#<comment id>']
+  [--t3 <path to t3>] [--t3-project <path or id> ...]
   [--pin 'Label=https://…' ...] [--port <n>] [--refresh <seconds>] [--once | --json]`;
 
 export function parseArgs(argv: readonly string[]): Options {
   const o: Options = {
     home: "", port: 4317, repos: [], every: 10, producer: fileURLToPath(new URL("../../wizbar/tools/specs-producer/producer.ts", import.meta.url)),
-    producerArgs: [], refresh: 15, once: null, pins: [],
+    producerArgs: [], refresh: 15, once: null, pins: [], t3: null, t3Projects: [], t3TimeoutMs: 10_000,
   };
   const number = (flag: string, value: string | undefined, min: number) => {
     const n = Number(value);
@@ -41,12 +43,20 @@ export function parseArgs(argv: readonly string[]): Options {
       if (v === undefined || v.startsWith("--")) throw new Error(`${flag} needs a value`);
       return v;
     };
+    const t3Value = () => {
+      const v = value();
+      if (!v.trim()) throw new Error(`${flag} needs a value`);
+      if (v.startsWith("-")) throw new Error(`${flag} can't start with a dash`);
+      return v;
+    };
     switch (flag) {
       case "--home": o.home = resolve(value()); break;
       case "--repo": o.repos.push(value()); break;
       case "--every": o.every = number(flag, argv[++i], 1); break;
       case "--producer": o.producer = resolve(value()); break;
       case "--gh": case "--author": case "--run-map": o.producerArgs.push(flag, value()); break;
+      case "--t3": o.t3 = t3Value(); break;
+      case "--t3-project": o.t3Projects = [...new Set([...o.t3Projects, t3Value()])]; break;
       case "--pin": o.pins.push(parsePin(value())); break;
       case "--port": o.port = number(flag, argv[++i], 0); break;
       case "--refresh": o.refresh = number(flag, argv[++i], 0); break;
@@ -56,6 +66,7 @@ export function parseArgs(argv: readonly string[]): Options {
     }
   }
   if (!o.home) throw new Error("--home is required: the factory home the specs producer writes under");
+  if (o.t3Projects.length > 0) o.t3 ??= "t3";
   return o;
 }
 
@@ -71,6 +82,38 @@ function runProducer(args: readonly string[]): Promise<string | null> {
   return new Promise((done) => {
     execFile(process.execPath, args, { timeout: 5 * 60_000 }, (error, stdout) => done(error ? null : stdout));
   });
+}
+
+const t3PrivateText = /[\u0000-\u001f\u007f]|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|glpat-|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN|[A-Za-z0-9+=_-]{40,}/;
+
+function listThreads(t3: string, project: string, cwd: string, timeout: number): Promise<Read<string>> {
+  return new Promise((done) => {
+    const fail = (reason: string) => done({ status: "unavailable", reason });
+    try {
+      const child = execFile(t3, ["thread", "list", "--project", project, "--json"], { cwd, timeout, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (!error) return done({ status: "ready", value: stdout });
+        if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail("t3 thread list answered more than 16 MB");
+        if (error.killed) return fail(`t3 thread list took longer than ${timeout / 1000} seconds`);
+        if (typeof error.code !== "number") return fail(error.signal ? "t3 thread list was stopped" : "the t3 command could not be started");
+        const line = (stderr.split("\n").find((text) => text.trim()) ?? "").trim().slice(0, 200);
+        fail(line && !t3PrivateText.test(line) ? line : `t3 thread list failed with exit code ${error.code}`);
+      });
+      child.stdin?.on("error", () => {});
+      child.stdin?.end();
+    } catch {
+      fail("the t3 command could not be started");
+    }
+  });
+}
+
+function threadsOf(reads: readonly Read<string>[]): Read<T3Thread[]> {
+  const texts: string[] = [];
+  for (const read of reads) {
+    if (read.status === "unavailable") return read;
+    texts.push(read.value);
+  }
+  const threads = readT3(texts);
+  return threads.status === "ready" ? threads : { status: "unavailable", reason: "the answer of t3 thread list could not be read" };
 }
 
 const usageUnavailable = { status: "unavailable", reason: "probe-failed" };
@@ -163,6 +206,7 @@ export class BoardState {
   private usageExpires = 0;
   lastProducer: { ok: boolean; at: number } | null = null;
   private requests?: Read<Requests>;
+  private listing = new Map<string, Promise<Read<string>>>();
   constructor(options: Options) {
     this.options = options;
   }
@@ -198,14 +242,31 @@ export class BoardState {
     return this.usageProbe;
   }
 
-  async board(now = Date.now()): Promise<Board> {
+  private list(t3: string, project: string): Promise<Read<string>> {
+    let read = this.listing.get(project);
+    if (!read) {
+      read = listThreads(t3, project, this.options.home, this.options.t3TimeoutMs).finally(() => this.listing.delete(project));
+      this.listing.set(project, read);
+    }
+    return read;
+  }
+
+  async threads(agents: boolean): Promise<{ home: Board["t3"]; all: Read<T3Thread[]> | "off" }> {
+    const { t3, home, t3Projects } = this.options;
+    if (t3 === null) return { home: { status: "off" }, all: "off" };
+    const projects = [home, ...(agents ? t3Projects.filter((project) => project !== home) : [])];
+    const reads = await Promise.all(projects.map((project) => this.list(t3, project)));
+    return { home: t3View(threadsOf(reads.slice(0, 1))), all: agents ? threadsOf(reads) : "off" };
+  }
+
+  async board(now = Date.now(), t3: Read<T3Thread[]> | "off" = "off"): Promise<Board> {
     const dir = join(this.options.home, ".openwiz");
     const [v2, v1, agents] = await Promise.all([
       fileRead(join(dir, "specs.v2.json")),
       fileRead(join(dir, "specs.v1.json")),
       fileRead(join(dir, "agents.v1.json")),
     ]);
-    return buildBoard({ specs: pickSpecs(v2, v1, now), agents: readAgents(agents, now), t3: "off", now, requests: this.requests });
+    return buildBoard({ specs: pickSpecs(v2, v1, now), agents: readAgents(agents, now), t3, now, requests: this.requests });
   }
 
   start(): void {
@@ -372,7 +433,8 @@ export function serve(state: BoardState): Server {
     };
     if (!localHost.test(request.headers.host ?? "")) return send(403, "text/plain", "WizBar answers only on 127.0.0.1 or localhost.\n");
     try {
-      const path = new URL(request.url ?? "/", "http://localhost").pathname;
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const path = url.pathname;
       const route = Object.values(SETTINGS_ROUTES).find((candidate) => candidate.path === path);
       if (route) {
         const reply = await settingsRoute(route, request, state.options.home, tokenKey);
@@ -383,7 +445,8 @@ export function serve(state: BoardState): Server {
       if (path === "/") {
         const nonce = randomBytes(16).toString("base64");
         const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'`;
-        const page = renderPage(await state.board(), { refreshSeconds: state.options.refresh, nonce, note: state.note(), pins: state.options.pins });
+        const page = renderPage(await state.board(), { refreshSeconds: state.options.refresh, nonce, note: state.note(), pins: state.options.pins,
+          threads: (await state.threads(false)).home });
         const pageId = randomBytes(16).toString("hex");
         const token = `${pageId}.${pageTag(tokenKey, pageId).toString("hex")}`;
         return send(200, "text/html", page.replace("</head>", `<meta name="openwiz-page-token" content="${token}"></head>`),
@@ -393,7 +456,13 @@ export function serve(state: BoardState): Server {
         const reading = await state.readUsage();
         return send(reading ? 200 : 503, "application/json", JSON.stringify(reading ?? usageUnavailable) + "\n");
       }
-      if (path === "/board") return send(200, "text/html", renderBoard(await state.board(), { note: state.note(), pins: state.options.pins }));
+      if (path === "/board") {
+        const asked = url.searchParams.getAll("view");
+        const agents = asked.length === 1 && asked[0] === "agents";
+        const threads = await state.threads(agents);
+        return send(200, "text/html", renderBoard(await state.board(Date.now(), threads.all),
+          { note: state.note(), pins: state.options.pins, agents, threads: threads.home }));
+      }
       if (path === "/board.json") return send(200, "application/json", `${JSON.stringify({ ...(await state.board()), producer: state.lastProducer }, null, 2)}\n`);
       return send(404, "text/plain", "Not found.\n");
     } catch {
@@ -425,7 +494,7 @@ async function main(): Promise<void> {
     await state.produce();
     const board = await state.board();
     process.stdout.write(options.once === "json" ? `${JSON.stringify(board, null, 2)}\n`
-      : renderPage(board, { refreshSeconds: 0, note: state.note(), pins: options.pins }));
+      : renderPage(board, { refreshSeconds: 0, note: state.note(), pins: options.pins, threads: (await state.threads(false)).home }));
     return;
   }
   const server = serve(state);
