@@ -108,9 +108,13 @@ export function canonical(value: unknown): string {
 
 const roleNames = [["orchestrator", "Orchestrator"], ["builder", "Builder"], ["fixer", "Fixer"], ["reviewer", "Reviewer"], ["small_builder", "Small builder"]] as const;
 const families: Readonly<Record<string, string>> = { "claude-code": "Claude", codex: "GPT", antigravity: "Gemini" };
+const familyOf = (choice: unknown): string | undefined =>
+  isFields(choice) && typeof choice.harness === "string" && Object.hasOwn(families, choice.harness) ? families[choice.harness] : undefined;
+const sameFamily = " · same family as the Builder";
+const greyedWhy = "Greyed out: {family} choices, because the Builder is {family} and reviews must be cross-family.";
 const unavailable = (what: string, reason?: string) => `<p class="unavailable">${esc(what)} unavailable${reason ? `: ${esc(reason)}` : ""}</p>`;
 
-interface Option { value: Json; label: string; disabled?: boolean }
+interface Option { value: Json; label: string; disabled?: boolean; family?: string }
 
 function row(name: string, value: string, cls = "s-row"): string {
   return `<li class="${cls}"><span class="s-name">${esc(name)}</span>${value}</li>`;
@@ -123,7 +127,8 @@ function dropdown(name: string, path: string, current: Json, choices: readonly O
   const list = choices.some((o) => canonical(o.value) === now) ? choices : [{ value: current, label: "current value not offered", disabled: true }, ...choices];
   const body = list.map((o) => {
     const value = canonical(o.value);
-    return `<option value="${esc(value)}"${value === now ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`;
+    const family = o.family === undefined ? "" : ` data-family="${esc(o.family)}"`;
+    return `<option value="${esc(value)}"${family}${value === now ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`;
   }).join("");
   return `<li class="s-row"><label class="s-label" for="${id}"><span class="s-name">${esc(name)}</span></label>`
     + `<select id="${id}" data-path="${esc(path)}" data-saved="${esc(now)}">${body}</select></li>`;
@@ -131,8 +136,8 @@ function dropdown(name: string, path: string, current: Json, choices: readonly O
 
 function meter(usage: UsageRead, host: unknown, harness: unknown, label: string): string {
   if (usage.status === "unavailable") return "meter unavailable";
-  const lane = usage.lanes.find((l) => l.driver === host && l.lane.split(":")[2] === label
-    && (harness === "claude-code" ? l.lane.split(":")[1] === "claude" : l.lane.split(":")[1] === harness));
+  const named = (kind: unknown) => usage.lanes.find((l) => l.driver === host && l.lane.split(":")[1] === kind && l.lane.split(":")[2] === label);
+  const lane = named(harness) ?? (harness === "claude-code" ? named("claude") : undefined);
   if (!lane) return "no meter";
   if (lane.status === "signed-out") return "signed out";
   if (lane.status === "unavailable") return "meter unavailable";
@@ -153,8 +158,7 @@ function who(fields: Fields, usage: UsageRead): string {
       }
     }
   }
-  const builder = roles.builder;
-  const builderFamily = isFields(builder) ? families[builder.harness as string] : undefined;
+  const builderFamily = familyOf(roles.builder);
   const rows = roleNames.map(([key, name]) => {
     const current = roles[key] ?? "not set";
     const fallback = isFields(current) && Array.isArray(current.fallback) ? current.fallback : [];
@@ -162,17 +166,17 @@ function who(fields: Fields, usage: UsageRead): string {
       : key === "reviewer" ? [{ value: "waits", label: "waits" }] : [];
     const options = [...special, ...[...seen.values()].flatMap((choice) => open.filter(([, account]) => account.harness === choice.harness)
       .map(([label, account]) => {
-        const same = key === "reviewer" && builderFamily !== undefined && families[choice.harness as string] === builderFamily;
+        const family = key === "reviewer" ? familyOf(choice) : undefined;
+        const same = family !== undefined && family === builderFamily;
         return {
           value: { harness: choice.harness!, model: choice.model!, effort: choice.effort!, account: label, fallback },
-          label: `${choice.model} · ${choice.effort} · ${label} · ${meter(usage, account.host, choice.harness, label)}${same ? " · same family as the Builder" : ""}`,
-          disabled: same,
+          label: `${choice.model} · ${choice.effort} · ${label} · ${meter(usage, account.host, choice.harness, label)}${same ? sameFamily : ""}`,
+          disabled: same, ...(family === undefined ? {} : { family }),
         };
       }))];
     return dropdown(name, `roles.${key}`, current, options);
   });
-  const why = builderFamily ? `<p class="s-why">Greyed out: ${builderFamily} choices, because the Builder is ${builderFamily} and reviews must be cross-family.</p>` : "";
-  return `<ul>${rows.join("")}</ul>${why}`;
+  return `<ul>${rows.join("")}</ul><p class="s-why" data-settings-why>${builderFamily ? esc(greyedWhy.replaceAll("{family}", builderFamily)) : ""}</p>`;
 }
 
 function busyWord(busy: BusyRead, driver: string): string {
@@ -251,8 +255,21 @@ export const settingsScript = `(() => {
     } catch { return { kind: "unavailable", reason: "The board server did not answer." }; }
   };
   const p = (text, cls) => { const el = document.createElement("p"); el.textContent = text; if (cls) el.className = cls; return el; };
+  const families = ${JSON.stringify(families)}, sameFamily = ${JSON.stringify(sameFamily)}, greyedWhy = ${JSON.stringify(greyedWhy)};
+  const regrey = (builder) => {
+    const family = builder && typeof builder === "object" && typeof builder.harness === "string" && Object.hasOwn(families, builder.harness) ? families[builder.harness] : "";
+    for (const option of root.querySelectorAll('select[data-path="roles.reviewer"] option[data-family]')) {
+      const same = family !== "" && option.dataset.family === family;
+      const label = option.textContent.endsWith(sameFamily) ? option.textContent.slice(0, -sameFamily.length) : option.textContent;
+      option.disabled = same;
+      option.textContent = same ? label + sameFamily : label;
+    }
+    const why = root.querySelector("[data-settings-why]");
+    if (why) why.textContent = family ? greyedWhy.replaceAll("{family}", family) : "";
+  };
   const sync = (changes) => {
     for (const c of changes) {
+      if (c.path === "roles.builder") regrey(c.new);
       const select = [...root.querySelectorAll("select[data-path]")].find((s) => s.dataset.path === c.path);
       if (!select) continue;
       const value = canonical(c.new), option = [...select.options].find((o) => o.value === value);
@@ -315,7 +332,7 @@ export const settingsCss = `
 .s-lane{flex-wrap:wrap}.s-val{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;margin-left:auto;justify-content:flex-end;text-align:right}
 .s-bar{display:block;width:72px;height:6px;border-radius:3px;background:var(--line);overflow:hidden;flex:none}.s-bar i{display:block;height:100%;background:var(--ok)}
 .s-pct{font-variant-numeric:tabular-nums;white-space:nowrap}.s-pace{color:var(--muted);font-size:14px;white-space:nowrap}
-.s-why{margin:6px 0 0;color:var(--muted);font-size:14px}
+.s-why{margin:6px 0 0;color:var(--muted);font-size:14px}.s-why:empty{display:none}
 .s-result{position:sticky;bottom:0;display:grid;gap:4px;padding:10px 14px;background:var(--card);border:1px solid var(--border);border-radius:10px}.s-result:empty{display:none}
 .s-result p{margin:0}.s-result .s-title{font-weight:600}.s-result button{justify-self:start}
 .s-foot{margin:0 4px;color:var(--muted);font-size:14px}

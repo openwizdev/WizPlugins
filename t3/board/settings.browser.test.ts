@@ -53,6 +53,11 @@ const pages: Record<string, () => SettingsShowAnswer> = {
     const settings = syntheticSettings();
     return { ...settings, settings: { ...settings.settings, roles: { ...settings.settings.roles as Record<string, SettingsJson>, builder: "not set" } } };
   },
+  "/reviewer-on-reserved": () => {
+    const settings = syntheticSettings();
+    const reviewer = { harness: "codex", model: "gpt-6.2-sol", effort: "medium", account: "held-back", fallback: [] };
+    return { ...settings, settings: { ...settings.settings, roles: { ...settings.settings.roles as Record<string, SettingsJson>, reviewer } } };
+  },
 };
 const changed = (changes: { path: string; old: SettingsJson; new: SettingsJson }[]): SettingsWriteAnswer =>
   ({ schema: "openwiz.settings-cli.v1", kind: "changed", version: 2, changes });
@@ -235,7 +240,7 @@ async function open(path: string) {
     const value = await select.locator("option").evaluateAll((options, label) =>
       (options as HTMLOptionElement[]).find((option) => option.textContent === label || option.textContent!.startsWith(`${label} · `))!.value, label);
     await select.selectOption(value);
-    await result.locator(".s-changed", { hasText: `roles.${role}: ` }).waitFor();
+    await result.locator(".s-changed", { hasText: new RegExp(`^roles\\.${role}: .* → ${label.replaceAll(".", "\\.")}$`) }).waitFor();
   };
   const undo = async () => {
     await result.locator("button", { hasText: "Undo" }).click();
@@ -294,6 +299,18 @@ test("a first Builder pick greys its family with the reason, and an Undo back to
   assert.equal(await tab.locator('select[data-path="roles.builder"]').inputValue(), JSON.stringify("not set"), "Undo puts the Builder back to not set");
   assert.deepEqual(await reviewerOptions(tab), unset, "nothing stays greyed once the Builder is not set again");
   assert.equal(await tab.locator(".s-why").isVisible(), false, "the reason is cleared with the greying");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a Builder write never opens a Reviewer choice that is closed for another reason", { skip }, async () => {
+  const { context, tab, errors, pick } = await open("/reviewer-on-reserved");
+  const closed = { label: "current value not offered", greyed: true };
+  assert.deepEqual((await reviewerOptions(tab))[0], closed, "a saved choice on a reserved account is shown closed");
+  await pick("builder", "claude-opus-5-5 · high · personal");
+  assert.deepEqual(await reviewerOptions(tab), [closed, ...claudeGreyed], "the same family stays greyed and the closed choice stays closed");
+  await pick("builder", "gpt-6.2-sol · medium · codex-work");
+  assert.deepEqual(await reviewerOptions(tab), [closed, ...gptGreyed], "the closed choice stays closed when the family moves");
   assert.deepEqual(errors, []);
   await context.close();
 });
