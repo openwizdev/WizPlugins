@@ -547,6 +547,8 @@ class FilerTests(unittest.TestCase):
             ("handle", {"body": "Reported by @synthetic_bo on settings."}, "person-literal", "body", 1),
             ("email", {"body": "Reply to bo@example.com about export."}, "person-literal", "body", 1),
             ("owner-literal", {"body": "Seen on SyntheticOwnerSecret setup."}, "T3", "body", 1),
+            ("t1-thread", {"body": "From " + "thr_" + "abc999 in chat."}, "T1", "body", 1),
+            ("t2-quote", {"body": "Ja" + 'ke: "ship it now"'}, "T2", "body", 1),
             ("copied-sentence", {"body": "What goes wrong:\nhey the export button does nothing when I tap it on settings, tried twice"}, "copied-sentence", "body", 2),
         ]
         for label, patch, exp_rule, exp_field, exp_line in cases:
@@ -707,9 +709,25 @@ class FilerTests(unittest.TestCase):
 
     def test_lost_create_response_reconciles_by_read_and_partial_write_retries_safely(self):
         # comment-ok: catches: blind double-create on lost response or duplicating/losing private entries on retry.
+        # 0. Lost label create response -> exit 8 uncertain; retry reads label without second POST
+        st0 = self.read_state()
+        st0["drop_label_create"] = True
+        self.write_state(st0)
+        p_lbl1, r_lbl1 = self.run_filer(base_bug_item(self.people_blob, item="item-lbl-retry"))
+        self.assertEqual(p_lbl1.returncode, 8, p_lbl1.stderr)
+        self.assertEqual(r_lbl1[-1]["route"], "label")
+        self.assertEqual(r_lbl1[-1]["reconcile"], "read")
+        p_lbl2, r_lbl2 = self.run_filer(base_bug_item(self.people_blob, item="item-lbl-retry"))
+        self.assertEqual(p_lbl2.returncode, 0, p_lbl2.stderr)
+        self.assertFalse(r_lbl2[-1]["label_created"])
+        lbl_posts = [c for c in self.read_state()["calls"] if c.get("method") == "POST" and c.get("endpoint") == f"repos/{PROJECT_REPO}/labels"]
+        self.assertEqual(len(lbl_posts), 1)
+
         # 1. Lost issue create response -> exit 8 uncertain; retry reads and links without second POST
         st = self.read_state()
         st["drop_issue_create"] = True
+        st["issues"][PROJECT_REPO] = []
+        st["calls"] = []
         self.write_state(st)
         bug = base_bug_item(self.people_blob)
         proc1, recs1 = self.run_filer(bug)
