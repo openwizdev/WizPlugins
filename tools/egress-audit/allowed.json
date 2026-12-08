@@ -146,7 +146,7 @@
   {
     "path": "t3/board/server.ts",
     "call": "node (delegated script)",
-    "site": "3c0a49807bdd85cc-1",
+    "site": "f9192f5702d60244-1",
     "reason": "owner-started: run the configured specs producer when the owner starts the board"
   },
   {
