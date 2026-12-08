@@ -5,10 +5,10 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { delimiter, join } from "node:path";
 import { after, before, test } from "node:test";
-import type { Browser } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 import { buildBoard, pickSpecs, readAgents } from "./board.ts";
 import { createFakeSettingsServer } from "./fake-settings-server.ts";
-import type { SettingsJson, SettingsSetRequest, SettingsWriteAnswer } from "./settings-api.ts";
+import type { SettingsJson, SettingsSetRequest, SettingsShowAnswer, SettingsWriteAnswer } from "./settings-api.ts";
 import { railCss, renderRail } from "./rail.ts";
 import { renderPage } from "./render.ts";
 import { createSettingsClient, readBusy, readUsage, settingsCss, settingsScript, settingsView } from "./settings.ts";
@@ -46,6 +46,14 @@ const sets: SettingsSetRequest[] = [];
 const undos: unknown[] = [];
 const asked: string[] = [];
 let lastChange: { path: string; old: SettingsJson; new: SettingsJson } | null = null;
+let shown: SettingsShowAnswer = syntheticSettings();
+const pages: Record<string, () => SettingsShowAnswer> = {
+  "/": syntheticSettings,
+  "/builder-not-set": () => {
+    const settings = syntheticSettings();
+    return { ...settings, settings: { ...settings.settings, roles: { ...settings.settings.roles as Record<string, SettingsJson>, builder: "not set" } } };
+  },
+};
 const changed = (changes: { path: string; old: SettingsJson; new: SettingsJson }[]): SettingsWriteAnswer =>
   ({ schema: "openwiz.settings-cli.v1", kind: "changed", version: 2, changes });
 const fake = createFakeSettingsServer({
@@ -92,18 +100,19 @@ async function page(base: string): Promise<string> {
 
 before(async () => {
   if (skip) return;
-  const settings = syntheticSettings();
-  saved = { "roles.builder": settings.settings.roles && (settings.settings.roles as Record<string, SettingsJson>).builder! };
   server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", base);
-    if (url.pathname === "/") {
+    if (pages[url.pathname]) {
+      shown = pages[url.pathname]!();
+      saved = Object.fromEntries(Object.entries(shown.settings.roles as Record<string, SettingsJson>).map(([role, choice]) => [`roles.${role}`, choice]));
+      lastChange = null;
       response.writeHead(200, { "content-type": "text/html; charset=utf-8",
         "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-synthetic'; connect-src 'self'" });
       return response.end(await page(base));
     }
     const input = request.method === "POST" ? (await body(request)).toString("utf8") : undefined;
     const reply = url.pathname === "/api/settings" && request.method === "GET"
-      ? Response.json(settings)
+      ? Response.json(shown)
       : await fake(new Request(url, { method: request.method, headers: request.headers as Record<string, string>, body: input }));
     response.writeHead(reply.status, { "content-type": "application/json" });
     response.end(await reply.text());
@@ -191,4 +200,100 @@ test("at 390 and 1440 px the Settings view fits, reads large, writes with a tap,
     assert.deepEqual(errors, []);
     await context.close();
   }
+});
+
+const reviewerOptions = (tab: Page) => tab.locator('select[data-path="roles.reviewer"] option').evaluateAll((options) =>
+  options.map((option) => ({ label: option.textContent!, greyed: (option as HTMLOptionElement).disabled })));
+const claudeGreyed = [
+  { label: "waits", greyed: false },
+  { label: "claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder", greyed: true },
+  { label: "claude-opus-5-5 · high · personal · signed out · same family as the Builder", greyed: true },
+  { label: "claude-opus-5-5 · medium · work · Weekly 39% · same family as the Builder", greyed: true },
+  { label: "claude-opus-5-5 · medium · personal · signed out · same family as the Builder", greyed: true },
+  { label: "gpt-6.2-sol · medium · codex-work · meter unavailable", greyed: false },
+];
+const gptGreyed = [
+  { label: "waits", greyed: false },
+  { label: "claude-opus-5-5 · high · work · Weekly 39%", greyed: false },
+  { label: "claude-opus-5-5 · high · personal · signed out", greyed: false },
+  { label: "claude-opus-5-5 · medium · work · Weekly 39%", greyed: false },
+  { label: "claude-opus-5-5 · medium · personal · signed out", greyed: false },
+  { label: "gpt-6.2-sol · medium · codex-work · meter unavailable · same family as the Builder", greyed: true },
+];
+const why = (family: string) => `Greyed out: ${family} choices, because the Builder is ${family} and reviews must be cross-family.`;
+
+async function open(path: string) {
+  const context = await browser!.newContext({ viewport: { width: 390, height: 1100 }, colorScheme: "dark" });
+  const tab = await context.newPage();
+  const errors: string[] = [];
+  tab.on("pageerror", (error) => { errors.push(error.message); });
+  await tab.goto(new URL(path, base).href);
+  sets.length = 0; undos.length = 0;
+  const result = tab.locator("[data-settings-result]");
+  const pick = async (role: string, label: string) => {
+    const select = tab.locator(`select[data-path="roles.${role}"]`);
+    const value = await select.locator("option").evaluateAll((options, label) =>
+      (options as HTMLOptionElement[]).find((option) => option.textContent === label || option.textContent!.startsWith(`${label} · `))!.value, label);
+    await select.selectOption(value);
+    await result.locator(".s-changed", { hasText: `roles.${role}: ` }).waitFor();
+  };
+  const undo = async () => {
+    await result.locator("button", { hasText: "Undo" }).click();
+    await result.locator(".s-title", { hasText: "Undone" }).waitFor();
+  };
+  return { context, tab, errors, pick, undo };
+}
+
+test("a Builder write to another family moves the Reviewer's greying and its reason to that family, with no reload", { skip }, async () => {
+  const { context, tab, errors, pick } = await open("/");
+  assert.deepEqual(await reviewerOptions(tab), claudeGreyed);
+  await pick("reviewer", "waits");
+  await pick("builder", "gpt-6.2-sol · medium · codex-work");
+  assert.deepEqual(await reviewerOptions(tab), gptGreyed, "GPT choices are greyed and Claude choices are open once the Builder is GPT");
+  assert.equal(await tab.locator(".s-why").innerText(), why("GPT"));
+  assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390, "the refreshed row still fits");
+
+  await pick("reviewer", "claude-opus-5-5 · high · work");
+  assert.deepEqual(sets.map((request) => request.path), ["roles.reviewer", "roles.builder", "roles.reviewer"]);
+  assert.deepEqual(sets[2]!.value, { harness: "claude-code", model: "claude-opus-5-5", effort: "high", account: "work", fallback: [] },
+    "the cross-family Reviewer pick is written as chosen");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("an Undo of a Builder write puts the Reviewer's greying and its reason back", { skip }, async () => {
+  const { context, tab, errors, pick, undo } = await open("/");
+  await pick("builder", "gpt-6.2-sol · medium · codex-work");
+  assert.deepEqual(await reviewerOptions(tab), gptGreyed, "the write moved the greying to GPT");
+  await undo();
+  assert.deepEqual(undos, [{}]);
+  assert.deepEqual(await reviewerOptions(tab), claudeGreyed, "Undo greys the Claude choices again and opens GPT");
+  assert.equal(await tab.locator(".s-why").innerText(), why("Claude"));
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a first Builder pick greys its family with the reason, and an Undo back to not set clears both", { skip }, async () => {
+  const { context, tab, errors, pick, undo } = await open("/builder-not-set");
+  const unset = [
+    { label: "waits", greyed: false },
+    { label: "claude-opus-5-5 · high · work · Weekly 39%", greyed: false },
+    { label: "claude-opus-5-5 · high · personal · signed out", greyed: false },
+    { label: "gpt-6.2-sol · medium · codex-work · meter unavailable", greyed: false },
+  ];
+  assert.deepEqual(await reviewerOptions(tab), unset, "nothing is greyed while the Builder is not set");
+  assert.equal(await tab.locator(".s-why").isVisible(), false, "no reason while nothing is greyed");
+  await pick("builder", "claude-opus-5-5 · high · work");
+  assert.deepEqual(await reviewerOptions(tab), [
+    unset[0], { label: `${unset[1]!.label} · same family as the Builder`, greyed: true },
+    { label: `${unset[2]!.label} · same family as the Builder`, greyed: true }, unset[3],
+  ], "the first Builder pick greys its family");
+  assert.equal(await tab.locator(".s-why").innerText(), why("Claude"));
+
+  await undo();
+  assert.equal(await tab.locator('select[data-path="roles.builder"]').inputValue(), JSON.stringify("not set"), "Undo puts the Builder back to not set");
+  assert.deepEqual(await reviewerOptions(tab), unset, "nothing stays greyed once the Builder is not set again");
+  assert.equal(await tab.locator(".s-why").isVisible(), false, "the reason is cleared with the greying");
+  assert.deepEqual(errors, []);
+  await context.close();
 });

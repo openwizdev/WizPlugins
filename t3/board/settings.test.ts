@@ -131,6 +131,29 @@ test("the reviewer dropdown greys out the builder's family with the reason, and 
   assert.ok(options(html, "hosts.overflow").every(({ label }) => !label.includes("off-host")), "only turned-on drivers are offered");
 });
 
+test("an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick", async () => {
+  const work = syntheticUsage.lanes[0]!;
+  const cli = { ...work, lane: "local:claude-code:work" };
+  const rest = syntheticUsage.lanes.slice(1);
+  const selected = /<option[^>]*selected[^>]*>claude-opus-5-5 · medium · work · Weekly 39%<\/option>/;
+  const html = await view({ usage: { ...syntheticUsage, lanes: [cli, ...rest] } });
+  assert.match(html, selected, "a local:claude-code:<label> lane is the account's meter");
+  assert.doesNotMatch(html, /· work · no meter/);
+
+  const short = { ...work, windows: [{ ...work.windows[1]!, used_percent: 7 }] };
+  const values = (page: string) => options(page, "roles.builder").map(({ attrs }) => /value="([^"]*)"/.exec(attrs)![1]);
+  for (const lanes of [[cli, short, ...rest], [short, cli, ...rest]]) {
+    const both = await view({ usage: { ...syntheticUsage, lanes } });
+    assert.match(both, selected, "the lane with the exact harness id is the meter, in either order");
+    assert.doesNotMatch(both, /· work · Weekly 7%/);
+    assert.deepEqual(values(both), values(html), "the value a tap writes is the same whichever lane is the meter");
+  }
+  const other = await view({ usage: { ...syntheticUsage, lanes: [{ ...cli, lane: "local:claude-code:elsewhere", label: "elsewhere" }, ...rest] } });
+  assert.match(other, /claude-opus-5-5 · medium · work · no meter/, "another account's lane is not this account's meter");
+  const codex = await view({ usage: { ...syntheticUsage, lanes: [{ ...work, lane: "local:claude:codex-work", label: "codex-work" }, ...syntheticUsage.lanes.slice(0, 2)] } });
+  assert.match(codex, /gpt-6\.2-sol · medium · codex-work · no meter/, "a Claude lane is never a Codex account's meter");
+});
+
 // catches: an unreadable settings file, usage reading or busy snapshot shown as zero or as a default.
 test("unreadable settings, usage or busy counts show unavailable, never zero or a default", async () => {
   const missing = await view({ settings: { kind: "unavailable", reason: "Settings file is missing." }, usage: { status: "unavailable", reason: "probe-failed" }, busy: null });
