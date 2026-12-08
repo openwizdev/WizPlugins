@@ -1,0 +1,29 @@
+✔ every stage is read from its record, through working on the install (<ms>)
+✔ an install below the containing release stops at released (<ms>)
+✔ a release that does not contain the merge is not released (<ms>)
+✔ an approval at an older head does not count as reviewed (<ms>)
+✔ untrusted verdicts and notes are ignored, and activity and diff are absent, never invented (<ms>)
+✔ a trusted ticket with no status note is triaged only, with no activity (<ms>)
+✔ a retried filing with the same operation marker is one request, the oldest issue (<ms>)
+✔ the producer stays within its request budget and keeps the saved file on a short read (<ms>)
+✔ a failed GitHub read writes nothing and reports why (<ms>)
+✔ the producer never writes to GitHub (<ms>)
+✔ an unreadable installed version stops at released without failing the run (<ms>)
+✔ WizMarket requests stop at released: no install stream links them (<ms>)
+✔ the ETA is labelled an estimate, and unavailable, never zero, without throughput (<ms>)
+✔ arguments are checked before any read (<ms>)
+✔ a slow gh hits the run's time budget and writes nothing (<ms>)
+✔ a scope repository with no fleet settings file is skipped and the others are still written (<ms>)
+✔ a fleet settings file the tree still lists keeps the saved file and every other file unchanged (<ms>)
+✔ a truncated tree keeps the saved file and every other file unchanged (<ms>)
+✔ an unreadable tree keeps the saved file and every other file unchanged (<ms>)
+✔ a failed read of the first repository's fleet settings keeps the saved file and every other file unchanged (<ms>)
+✔ the check for a missing fleet settings file counts against the request budget (<ms>)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms <ms>

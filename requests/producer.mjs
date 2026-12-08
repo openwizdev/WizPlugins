@@ -82,6 +82,12 @@ function strictReader({ gh, budget, deadlineMs }) {
   return {
     budget: reader.budget,
     async get(endpoint, what) { guard(what); return check(await reader.get(endpoint, { source: "github", reason: what }), what); },
+    async maybe(endpoint, what) {
+      guard(what);
+      const res = await reader.get(endpoint, { source: "github", reason: what });
+      if (res.source === "budget") check(res, what);
+      return res.ok ? res.data : null;
+    },
     async list(endpoint, what) { guard(what); const d = check(await reader.get(endpoint, { source: "github", reason: what }), what); if (!Array.isArray(d)) throw new Error(`${what} could not be read.`); return d; },
   };
 }
@@ -201,7 +207,13 @@ export async function produceRequests({ home, login = null, repos = SCOPE, budge
   for (const repo of repos) {
     let authors = recordAuthors;
     if (!authors) {
-      const fm = await reader.get(`repos/${repo}/contents/docs/agents/fleet.md`, `Fleet settings of ${repo}`);
+      const fm = await reader.maybe(`repos/${repo}/contents/docs/agents/fleet.md`, `Fleet settings of ${repo}`);
+      if (!fm) {
+        const tree = await reader.maybe(`repos/${repo}/git/trees/HEAD?recursive=1`, `Files of ${repo}`);
+        const absent = tree?.truncated === false && Array.isArray(tree.tree) && !tree.tree.some((e) => e?.path === "docs/agents/fleet.md");
+        if (absent) continue;
+        throw new Error(`Fleet settings of ${repo} could not be read.`);
+      }
       const parsed = typeof fm?.content === "string" ? parseFleetSettings(Buffer.from(fm.content, "base64").toString("utf8")) : { ok: false };
       if (!parsed.ok) throw new Error(`Record authors of ${repo} could not be read.`);
       authors = parsed.recordAuthors;

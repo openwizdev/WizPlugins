@@ -6,7 +6,7 @@
 node requests/producer.mjs [--home <dir>] [--login <login>] [--repo <scope repo>]... [--budget 50] [--deadline-ms 120000] [--record-author <login>]... [--gh gh] [--openwiz openwiz]
 ```
 
-It reads only public GitHub records, through the subscriber's own signed-in `gh`, with `gh api -X GET` only and at most `--budget` requests per run, and runs `openwiz --version`. It never writes to GitHub. With no `--repo` it reads the three scope repositories. With no `--record-author` it trusts the record authors in each scope repository's `docs/agents/fleet.md`.
+It reads only public GitHub records, through the subscriber's own signed-in `gh`, with `gh api -X GET` only and at most `--budget` requests per run, and runs `openwiz --version`. It never writes to GitHub. With no `--repo` it reads the three scope repositories. With no `--record-author` it trusts the record authors in each scope repository's `docs/agents/fleet.md`, and skips a scope repository whose file tree on its default branch (one more budgeted read) shows no such file.
 
 ## What each stage reads
 
@@ -27,7 +27,7 @@ The ETA is the contract's `eta`: `position × window_days / merged`, labelled `e
 
 ## Failure and retry
 
-Every GitHub read is all or nothing. A failed read, the request budget or the run's time budget (`--deadline-ms`; one `gh` call may run up to 30 seconds) stops the run with exit 1 and a reason, and leaves the saved file and every other file in `.openwiz/` unchanged. Rerun with the same arguments, or a larger `--budget`. A successful run replaces the file atomically. An unreadable `openwiz --version` is not a failure: `installed_version` is `null` and no request reaches `working-on-install`.
+Every GitHub read is all or nothing. A failed read (a fleet settings file that can't be read is skipped only when the untruncated file tree shows it absent), the request budget or the run's time budget (`--deadline-ms`; one `gh` call may run up to 30 seconds) stops the run with exit 1 and a reason, and leaves the saved file and every other file in `.openwiz/` unchanged. Rerun with the same arguments, or a larger `--budget`. A successful run replaces the file atomically. An unreadable `openwiz --version` is not a failure: `installed_version` is `null` and no request reaches `working-on-install`.
 
 ## The file
 
