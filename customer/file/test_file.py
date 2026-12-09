@@ -947,6 +947,98 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(r_tok[-1]["outcome"], "linked")
         self.assertEqual(r_tok[-1]["issue"], f"https://github.com/{PROJECT_REPO}/issues/78")
 
+    def test_privacy_gate_refuses_non_ascii_and_cjk_person_literals_without_spaces(self):
+        people_doc = copy.deepcopy(PEOPLE_DOC)
+        people_doc["verified"].extend([
+            {
+                "id": "person-ed",
+                "name": "Ed",
+                "identities": [{"source": "x", "handle": "sam"}],
+                "verified": {"by": "owner", "on": "2031-01-04T00:00:00Z", "decision": "item-verify-ed"},
+            },
+            {
+                "id": "person-jp",
+                "name": "山田太郎",
+                "identities": [{"source": "x", "handle": "yamada_syn"}],
+                "verified": {"by": "owner", "on": "2031-01-04T00:00:00Z", "decision": "item-verify-jp"},
+            },
+            {
+                "id": "person-zh",
+                "name": "王小明",
+                "identities": [{"source": "x", "handle": "wang_syn"}],
+                "verified": {"by": "owner", "on": "2031-01-04T00:00:00Z", "decision": "item-verify-zh"},
+            },
+            {
+                "id": "person-th",
+                "name": "สมชาย",
+                "identities": [{"source": "x", "handle": "somchai_syn"}],
+                "verified": {"by": "owner", "on": "2031-01-04T00:00:00Z", "decision": "item-verify-th"},
+            },
+        ])
+        people_b64, people_blob = encode_json(people_doc)
+        st = self.read_state()
+        st["files"][PRIVATE_REPO]["people.json"] = people_b64
+        self.write_state(st)
+
+        verified_lits = [
+            {"person": "person-ada", "literals": ["Synthetic Ada", "+1 555 0100"]},
+            {"person": "person-bo", "literals": ["Synthetic Bo", "bo@example.com", "synthetic_bo"]},
+            {"person": "person-ed", "literals": ["Ed", "sam"]},
+            {"person": "person-jp", "literals": ["山田太郎", "yamada_syn"]},
+            {"person": "person-zh", "literals": ["王小明", "wang_syn"]},
+            {"person": "person-th", "literals": ["สมชาย", "somchai_syn"]},
+        ]
+        pf = {"repository": PRIVATE_REPO, "path": "people.json", "blob": people_blob, "verified": 6}
+
+        refused_cases = [
+            ("japanese-no-space", "What goes wrong: 山田太郎さんが設定画面でエクスポートを押しても何も起きない。"),
+            ("japanese-adjacent-ascii", "What goes wrong: user山田太郎123 reported export failure."),
+            ("chinese-no-space", "王小明说导出按钮没有反应。"),
+            ("thai-no-space", "สมชายกดปุ่มส่งออกไม่ได้"),
+            ("ascii-before-japanese", "Edさんが設定画面でエラーを見た。"),
+            ("phone-in-japanese-no-space", "電話555-0100まで連絡ください。"),
+        ]
+        for idx, (label, body) in enumerate(refused_cases, 1):
+            with self.subTest(case=label):
+                st_sub = self.read_state()
+                st_sub["issues"][PROJECT_REPO] = []
+                self.write_state(st_sub)
+                bug = base_bug_item(
+                    people_blob,
+                    item=f"item-r6-{label}",
+                    verified_literals=verified_lits,
+                    people_file=pf,
+                )
+                bug["draft"] = dict(bug["draft"], title=f"Export button fails in case {idx}", body=body)
+                proc, recs = self.run_filer(bug)
+                self.assertEqual(proc.returncode, 7, f"{label}: expected exit 7, got {proc.returncode}: {recs}")
+                self.assertEqual(recs[0]["result"], {
+                    "outcome": "refused",
+                    "refusal": {"rule": "person-literal", "field": "body", "line": 1},
+                })
+                self.assertEqual(self.read_state()["issues"][PROJECT_REPO], [])
+
+        st_clean = self.read_state()
+        st_clean["issues"][PROJECT_REPO] = []
+        self.write_state(st_clean)
+
+        clean_bug = base_bug_item(
+            people_blob,
+            item="item-r6-clean",
+            verified_literals=verified_lits,
+            people_file=pf,
+            draft={
+                "title": "Export button failed on same settings page",
+                "body": "What goes wrong: export failed and never saved.\n\nWhat was expected: a saved file.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_ok, r_ok = self.run_filer(clean_bug)
+        self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+        self.assertEqual(r_ok[0]["result"], {"outcome": "passed"})
+        self.assertEqual(r_ok[1]["outcome"], "filed")
+        self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
