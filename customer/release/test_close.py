@@ -32,6 +32,7 @@ UNPINNED_SHA = "4" * 40
 FAKE_GH = r'''#!/usr/bin/env python3
 import base64, json, os, sys
 from pathlib import Path
+from urllib.parse import parse_qs
 
 state_path = Path(os.environ["FAKE_GH_STATE"])
 log_path = Path(os.environ["FAKE_GH_LOG"])
@@ -62,6 +63,7 @@ while i < len(args):
         i += 1
 
 path, _, query = endpoint.partition("?")
+params = parse_qs(query)
 token = os.environ.get("GH_TOKEN", "")
 with log_path.open("a") as f:
     f.write(json.dumps({"method": method, "path": path, "query": query, "token": token}) + "\n")
@@ -77,21 +79,30 @@ def out(obj):
     print(json.dumps(obj))
     sys.exit(0)
 
+def paginate(items):
+    per_page = int(params.get("per_page", ["30"])[0])
+    page = int(params.get("page", ["1"])[0])
+    start = (page - 1) * per_page
+    return items[start:start + per_page]
+
 # Fault injection for uncertain/lost responses
 faults = state.get("faults", {})
 fkey = f"{method} {path}"
-if faults.get(fkey):
-    mode = faults.pop(fkey)
-    save()
-    if mode == "drop-after-write":
-        pass
-    elif mode == "fail-before-write":
-        fail(1, "simulated transport failure")
+page_num = params.get("page", ["1"])[0]
+for fk in (f"{method} {endpoint}", f"{method} {path}?page={page_num}", fkey):
+    if faults.get(fk):
+        mode = faults.pop(fk)
+        save()
+        if mode == "drop-after-write":
+            pass
+        elif mode == "fail-before-write":
+            fail(1, "simulated transport failure")
+        break
 
 if method == "GET" and path == "user":
     out({"login": state["owner_login"], "type": "User"})
 if method == "GET" and path == "user/orgs":
-    out([{"login": o} for o in state.get("owner_orgs", [])])
+    out(paginate([{"login": o} for o in state.get("owner_orgs", [])]))
 
 # Repo metadata & branches
 if method == "GET" and path.startswith("repos/") and path.count("/") == 2:
@@ -159,13 +170,25 @@ if "/contents/" in path:
             fail(1, "simulated lost response after write")
         out({"content": {"path": relpath, "sha": new_sha}})
 
+if method == "GET" and path.endswith("/milestones"):
+    repo = path[len("repos/"):-len("/milestones")]
+    out(paginate(list(state.get("milestones", {}).get(repo, []))))
+
 # Issues list / get / patch / comments / timeline
 if method == "GET" and path.endswith("/issues"):
     repo = path[len("repos/"):-len("/issues")]
-    issues = list(state.get("issues", {}).get(repo, {}).values())
-    if "labels=from-a-user" in query:
-        issues = [it for it in issues if any(l["name"] == "from-a-user" for l in it.get("labels", []))]
-    out(issues)
+    issues = sorted(state.get("issues", {}).get(repo, {}).values(), key=lambda x: x.get("number", 0), reverse=True)
+    st_filter = params.get("state", ["open"])[0]
+    if st_filter != "all":
+        issues = [it for it in issues if it.get("state") == st_filter]
+    labels = params.get("labels", [])
+    if labels:
+        wanted = {lb for item in labels for lb in item.split(",") if lb}
+        issues = [it for it in issues if wanted.issubset({l.get("name") for l in it.get("labels", [])})]
+    milestone = params.get("milestone", [None])[0]
+    if milestone is not None:
+        issues = [it for it in issues if str((it.get("milestone") or {}).get("number", "")) == str(milestone)]
+    out(paginate(issues))
 
 if "/issues/" in path:
     repo, rest = path[len("repos/"):].split("/issues/", 1)
@@ -188,7 +211,7 @@ if "/issues/" in path:
             out(issue)
     elif parts[1] == "comments":
         if method == "GET":
-            out(issue.get("comments", []))
+            out(paginate(issue.get("comments", [])))
         if method == "POST":
             author = "openwiz[bot]" if token == "syn_app_token_4906" else state["owner_login"]
             c = {"id": 5000 + len(issue.get("comments", [])), "body": body["body"], "user": {"login": author}}
@@ -201,7 +224,7 @@ if "/issues/" in path:
                 fail(1, "simulated lost response after comment")
             out(c)
     elif parts[1] == "timeline" and method == "GET":
-        out(issue.get("timeline", []))
+        out(paginate(issue.get("timeline", [])))
 
 if method == "GET" and "/pulls/" in path:
     repo, num = path[len("repos/"):].split("/pulls/", 1)
@@ -326,6 +349,7 @@ def base_state():
             },
         },
         "dirs": {PRIVATE_REPO: ["customers"]},
+        "milestones": {PROJECT: [{"number": 25, "title": VERSION, "state": "open"}]},
         "issues": {
             PROJECT: {
                 "9110": {
@@ -350,7 +374,7 @@ def base_state():
                 },
                 "9200": {
                     "number": 9200, "state": "closed", "user": {"login": "openwiz[bot]"},
-                    "milestone": {"title": VERSION}, "labels": [],
+                    "milestone": {"number": 25, "title": VERSION}, "labels": [],
                     "body": "Brief for 9110.\n\nReport: #9110",
                     "timeline": [{"event": "cross-referenced", "source": {"issue": {
                         "number": 9301, "pull_request": {"url": f"https://api.github.com/repos/{PROJECT}/pulls/9301"},
@@ -359,7 +383,7 @@ def base_state():
                 },
                 "9201": {
                     "number": 9201, "state": "closed", "user": {"login": "openwiz[bot]"},
-                    "milestone": {"title": VERSION}, "labels": [],
+                    "milestone": {"number": 25, "title": VERSION}, "labels": [],
                     "body": "Brief for 9111.\n\nReport: #9111",
                     "timeline": [{"event": "cross-referenced", "source": {"issue": {
                         "number": 127, "pull_request": {"url": f"https://api.github.com/repos/{WIZSKILLS}/pulls/127"},
@@ -368,7 +392,7 @@ def base_state():
                 },
                 "9202": {
                     "number": 9202, "state": "closed", "user": {"login": "openwiz[bot]"},
-                    "milestone": {"title": VERSION}, "labels": [],
+                    "milestone": {"number": 25, "title": VERSION}, "labels": [],
                     "body": "Brief for 9112.\n\nReport: #9112",
                     "timeline": [{"event": "cross-referenced", "source": {"issue": {
                         "number": 9302, "pull_request": {"url": f"https://api.github.com/repos/{PROJECT}/pulls/9302"},
@@ -377,7 +401,7 @@ def base_state():
                 },
                 "9203": {
                     "number": 9203, "state": "closed", "user": {"login": "openwiz[bot]"},
-                    "milestone": {"title": VERSION}, "labels": [],
+                    "milestone": {"number": 25, "title": VERSION}, "labels": [],
                     "body": "Brief for 9113.\n\nReport: #9113",
                     "timeline": [{"event": "cross-referenced", "source": {"issue": {
                         "number": 9301, "pull_request": {"url": f"https://api.github.com/repos/{PROJECT}/pulls/9301"},
@@ -386,7 +410,7 @@ def base_state():
                 },
                 "9204": {
                     "number": 9204, "state": "closed", "user": {"login": "openwiz[bot]"},
-                    "milestone": {"title": VERSION}, "labels": [],
+                    "milestone": {"number": 25, "title": VERSION}, "labels": [],
                     "body": "Brief for 9114.\n\nReport: #9114",
                     "timeline": [{"event": "cross-referenced", "source": {"issue": {
                         "number": 55, "pull_request": {"url": f"https://api.github.com/repos/{WIZLOOPS}/pulls/55"},
@@ -396,9 +420,9 @@ def base_state():
             }
         },
         "pulls": {
-            f"{PROJECT}#9301": {"number": 9301, "merged": True, "merge_commit_sha": FIX_SHA_1, "body": "Closes #9200"},
+            f"{PROJECT}#9301": {"number": 9301, "merged": True, "merge_commit_sha": FIX_SHA_1, "body": f"Closes {PROJECT}#9200"},
             f"{WIZSKILLS}#127": {"number": 127, "merged": True, "merge_commit_sha": FIX_SHA_WS, "body": f"Closes {PROJECT}#9201"},
-            f"{PROJECT}#9302": {"number": 9302, "merged": True, "merge_commit_sha": LATE_SHA, "body": "Closes #9202"},
+            f"{PROJECT}#9302": {"number": 9302, "merged": True, "merge_commit_sha": LATE_SHA, "body": f"Closes {PROJECT}#9202"},
             f"{WIZLOOPS}#55": {"number": 55, "merged": True, "merge_commit_sha": UNPINNED_SHA, "body": f"Closes {PROJECT}#9204"},
         },
         "writes": [],
@@ -656,6 +680,211 @@ class ReleaseCloserTests(unittest.TestCase):
                 res = self.run_close(*args, extra_env=env)
                 self.assertEqual(res.returncode, 2)
                 self.assertFalse(self.log_file.exists())
+
+    def test_mention_only_and_non_closing_prs_do_not_close_report(self):
+        xref_9303 = {
+            "event": "cross-referenced",
+            "source": {"issue": {
+                "number": 9303,
+                "pull_request": {"url": f"https://api.github.com/repos/{PROJECT}/pulls/9303"},
+                "repository": {"full_name": PROJECT},
+            }},
+        }
+        for label, pr_body in [
+            ("mention-only-contained-pr", "see #9202"),
+            ("bare-closes-line", "Closes #9202"),
+            ("wrong-repo-closing-line", "Closes other-owner/other-repo#9202"),
+            ("prefix-collision-closing-line", f"Closes {PROJECT}#92020"),
+        ]:
+            with self.subTest(case=label):
+                st = base_state()
+                st["pulls"][f"{PROJECT}#9303"] = {
+                    "number": 9303, "merged": True, "merge_commit_sha": FIX_SHA_1, "body": pr_body,
+                }
+                st["issues"][PROJECT]["9202"]["timeline"].insert(0, xref_9303)
+                self.write_state(st)
+                res = self.run_close(VERSION)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                report = json.loads(res.stdout.strip())
+                self.assertNotIn(f"https://github.com/{PROJECT}/issues/9112", {c["issue"] for c in report["closed"]})
+                after = self.read_state()
+                self.assertEqual(after["issues"][PROJECT]["9112"]["state"], "open")
+                self.assertEqual(after["issues"][PROJECT]["9112"]["comments"], [])
+                cora = json.loads(after["files"][PRIVATE_REPO]["customers/person-cora.json"]["content"])
+                self.assertEqual(cora["items"][0]["ledger"]["state"]["kind"], "Ticketed")
+
+        with self.subTest(case="open-brief-with-closing-pr"):
+            st = base_state()
+            st["issues"][PROJECT]["9200"]["state"] = "open"
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout.strip())
+            self.assertNotIn(f"https://github.com/{PROJECT}/issues/9110", {c["issue"] for c in report["closed"]})
+            after = self.read_state()
+            self.assertEqual(after["issues"][PROJECT]["9110"]["state"], "open")
+            self.assertEqual(after["issues"][PROJECT]["9110"]["comments"], [])
+
+        with self.subTest(case="reopened-then-closed-by-late-pr"):
+            st = base_state()
+            st["pulls"][f"{PROJECT}#9303"] = {
+                "number": 9303, "merged": True, "merge_commit_sha": FIX_SHA_1, "body": "note on #9202",
+            }
+            st["issues"][PROJECT]["9202"]["timeline"] = [
+                xref_9303,
+                {"event": "closed", "commit_id": FIX_SHA_1, "commit_url": f"https://api.github.com/repos/{PROJECT}/commits/{FIX_SHA_1}"},
+                {"event": "reopened"},
+                st["issues"][PROJECT]["9202"]["timeline"][0],
+                {"event": "closed", "commit_id": LATE_SHA, "commit_url": f"https://api.github.com/repos/{PROJECT}/commits/{LATE_SHA}"},
+            ]
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(self.read_state()["issues"][PROJECT]["9112"]["state"], "open")
+
+        with self.subTest(case="closed-event-commit-id-accepts-closing-pr-and-skips-mention"):
+            st = base_state()
+            st["pulls"][f"{PROJECT}#9303"] = {
+                "number": 9303, "merged": True, "merge_commit_sha": FIX_SHA_1, "body": "see #9200",
+            }
+            st["pulls"][f"{PROJECT}#9301"]["body"] = "Merged fix without qualified closing line."
+            st["issues"][PROJECT]["9200"]["timeline"] = [
+                xref_9303,
+                st["issues"][PROJECT]["9200"]["timeline"][0],
+                {"event": "closed", "commit_id": FIX_SHA_1, "commit_url": f"https://api.github.com/repos/{PROJECT}/commits/{FIX_SHA_1}"},
+            ]
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout.strip())
+            c9110 = next(c for c in report["closed"] if c["issue"].endswith("/9110"))
+            self.assertEqual(c9110["fix"], f"{PROJECT}#9301")
+
+    def test_paginates_issues_timeline_comments_and_orgs(self):
+        with self.subTest(case="issues-and-milestones-past-page-1"):
+            st = base_state()
+            st["milestones"][PROJECT] = [
+                {"number": 100 + i, "title": f"0.0.{i}", "state": "closed"} for i in range(105)
+            ] + [{"number": 25, "title": VERSION, "state": "open"}]
+            for i in range(105):
+                st["issues"][PROJECT][str(9400 + i)] = {
+                    "number": 9400 + i, "state": "open", "user": {"login": "openwiz[bot]"},
+                    "labels": [{"name": "from-a-user"}], "body": f"Noise report {i}", "comments": [],
+                }
+                st["issues"][PROJECT][str(9600 + i)] = {
+                    "number": 9600 + i, "state": "closed", "user": {"login": "openwiz[bot]"},
+                    "milestone": {"number": 25, "title": VERSION}, "labels": [],
+                    "body": f"Noise brief {i} without report link", "timeline": [],
+                }
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout.strip())
+            self.assertEqual(
+                {c["issue"] for c in report["closed"]},
+                {f"https://github.com/{PROJECT}/issues/9110", f"https://github.com/{PROJECT}/issues/9111"},
+            )
+
+        with self.subTest(case="timeline-past-page-1"):
+            st = base_state()
+            noise = [{"event": "labeled", "label": {"name": "triaged"}} for _ in range(105)]
+            st["issues"][PROJECT]["9200"]["timeline"] = noise + st["issues"][PROJECT]["9200"]["timeline"]
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout.strip())
+            self.assertIn(f"https://github.com/{PROJECT}/issues/9110", {c["issue"] for c in report["closed"]})
+
+        with self.subTest(case="comments-past-page-1-dedup-and-readback"):
+            st = base_state()
+            st["issues"][PROJECT]["9110"]["state"] = "closed"
+            st["issues"][PROJECT]["9110"]["comments"] = [
+                {"id": 1000 + i, "body": f"note {i}", "user": {"login": "synthetic-owner"}} for i in range(105)
+            ] + [{"id": 2000, "body": f"Fixed in {VERSION}.", "user": {"login": "openwiz[bot]"}}]
+            st["issues"][PROJECT]["9111"]["comments"] = [
+                {"id": 3000 + i, "body": f"note {i}", "user": {"login": "synthetic-owner"}} for i in range(105)
+            ]
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout.strip())
+            by_issue = {c["issue"]: c for c in report["closed"]}
+            self.assertEqual(by_issue[f"https://github.com/{PROJECT}/issues/9110"]["public"], "found")
+            self.assertEqual(by_issue[f"https://github.com/{PROJECT}/issues/9111"]["public"], "posted")
+            after = self.read_state()
+            self.assertEqual(len(after["issues"][PROJECT]["9110"]["comments"]), 106)
+            self.assertEqual(len(after["issues"][PROJECT]["9111"]["comments"]), 106)
+            self.assertEqual(after["issues"][PROJECT]["9111"]["state"], "closed")
+
+        with self.subTest(case="orgs-past-page-1"):
+            st = base_state()
+            st["owner_orgs"] = [f"synthetic-org-{i:03d}" for i in range(106)]
+            st["repos"][PRIVATE_REPO]["owner"] = {"login": "synthetic-org-105", "type": "Organization"}
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout.strip())
+            self.assertEqual(len(report["closed"]), 2)
+
+    def test_pagination_page_2_failures_fail_closed(self):
+        with self.subTest(case="issues-page-2-error"):
+            st = base_state()
+            for i in range(105):
+                st["issues"][PROJECT][str(9400 + i)] = {
+                    "number": 9400 + i, "state": "open", "user": {"login": "openwiz[bot]"},
+                    "labels": [{"name": "from-a-user"}], "body": f"Noise {i}", "comments": [],
+                }
+            st["faults"] = {f"GET repos/{PROJECT}/issues?page=2": "fail-before-write"}
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(self.read_state()["writes"], [])
+
+        with self.subTest(case="milestones-page-2-error"):
+            st = base_state()
+            st["milestones"][PROJECT] = [
+                {"number": 100 + i, "title": f"0.0.{i}", "state": "closed"} for i in range(105)
+            ] + [{"number": 25, "title": VERSION, "state": "open"}]
+            st["faults"] = {f"GET repos/{PROJECT}/milestones?page=2": "fail-before-write"}
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(self.read_state()["writes"], [])
+
+        with self.subTest(case="timeline-page-1-and-page-2-error"):
+            for fk in (f"GET repos/{PROJECT}/issues/9200/timeline", f"GET repos/{PROJECT}/issues/9200/timeline?page=2"):
+                st = base_state()
+                st["issues"][PROJECT]["9200"]["timeline"] = (
+                    [{"event": "labeled", "label": {"name": "triaged"}} for _ in range(105)]
+                    + st["issues"][PROJECT]["9200"]["timeline"]
+                )
+                st["faults"] = {fk: "fail-before-write"}
+                self.write_state(st)
+                res = self.run_close(VERSION)
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(self.read_state()["writes"], [])
+
+        with self.subTest(case="comments-page-2-error"):
+            st = base_state()
+            st["issues"][PROJECT]["9110"]["comments"] = [
+                {"id": 1000 + i, "body": f"note {i}", "user": {"login": "synthetic-owner"}} for i in range(105)
+            ] + [{"id": 2000, "body": f"Fixed in {VERSION}.", "user": {"login": "openwiz[bot]"}}]
+            st["faults"] = {f"GET repos/{PROJECT}/issues/9110/comments?page=2": "fail-before-write"}
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 8)
+            self.assertEqual(len(self.read_state()["issues"][PROJECT]["9110"]["comments"]), 106)
+            self.assertEqual(self.read_state()["issues"][PROJECT]["9110"]["state"], "open")
+
+        with self.subTest(case="orgs-page-2-error"):
+            st = base_state()
+            st["owner_orgs"] = [f"synthetic-org-{i:03d}" for i in range(106)]
+            st["repos"][PRIVATE_REPO]["owner"] = {"login": "synthetic-org-000", "type": "Organization"}
+            st["faults"] = {"GET user/orgs?page=2": "fail-before-write"}
+            self.write_state(st)
+            res = self.run_close(VERSION)
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(self.read_state()["writes"], [])
 
 
 if __name__ == "__main__":
