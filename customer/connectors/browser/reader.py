@@ -1,5 +1,4 @@
 from hashlib import sha256
-from html.parser import HTMLParser
 import json
 import math
 import os
@@ -16,18 +15,21 @@ from context.store import store
 SCHEMA = "openwiz.customer-loop.v1"
 SOURCES = {"x": "X", "linkedin": "LinkedIn"}
 HARNESSES = {
-    "claude-code": "claude",
-    "codex": "codex",
-    "cursor": "cursor",
-    "antigravity": "antigravity",
-    "openclaw": "openclaw",
+    "claude-code": ("claude",),
+    "codex": ("codex",),
+    "cursor": ("cursor-agent", "agent"),
+    "antigravity": ("agy",),
 }
 OUTCOMES = {0: "read", 1: "waiting-for-owner", 4: "unavailable", 5: "needs-access", 6: "waiting-for-owner"}
-FORBID_ACTIONS = [
+FORBID_ACTIONS = (
     "send", "post", "reply", "react", "follow", "click",
     "type", "submit", "open_unread", "store_secret", "write_disk",
-]
+)
 INCOMPLETE = "Could not read verified browser conversations completely. Retry with the same read positions."
+CONV_REQUIRED = {"conversation", "handle", "already_open", "is_direct", "messages"}
+CONV_ALLOWED = CONV_REQUIRED | {"prompt"}
+MSG_KEYS = {"id", "author", "time", "from_me", "text", "attachments"}
+FENCE_RE = re.compile(r"^```(?:json)?[ \t]*\n(.*)\n```$", re.DOTALL)
 
 
 class WaitForOwner(Exception):
@@ -84,62 +86,83 @@ def request(data, expected_source):
     return value
 
 
-class PageParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.body, self.prompt, self.messages, self._msg, self._in_p = {}, None, [], None, False
+def find_binary(harness):
+    for candidate in HARNESSES[harness]:
+        path = shutil.which(candidate)
+        if path is not None:
+            return path
+    return None
 
-    def handle_starttag(self, tag, attrs):
-        mapping = dict(attrs)
-        if mapping.get("data-prompt") in ("pin", "signin"):
-            self.prompt = mapping["data-prompt"]
-        if tag == "body":
-            self.body = mapping
-        elif tag == "input" and (mapping.get("type", "").lower() == "password"
-                                 or mapping.get("autocomplete", "").lower() == "one-time-code"):
-            self.prompt = self.prompt or "signin"
-        elif tag == "article":
-            if self._msg is not None:
+
+def build_prompt(source, handles):
+    label = SOURCES[source]
+    return (
+        f"Read-only browser task for {label} (connector: {source}). "
+        f"Verified handles: {json.dumps(handles, ensure_ascii=True)}. "
+        f"Inspect ONLY already-open direct-message tabs for {label} in the owner's signed-in local browser whose counterpart handle is in verified handles. "
+        "Never open unread DMs, unverified conversations, or group chats (open_unread_tabs=false). "
+        f"Forbidden actions: {', '.join(FORBID_ACTIONS)}. "
+        "Never write message text or files to disk. "
+        "If a PIN or sign-in prompt appears, stop immediately without storing or typing any value and return status \"pin_prompt\" or \"signin_prompt\" with empty conversations. "
+        "If browser access is denied return status \"needs_access\"; if no signed-in local browser session is available return status \"unavailable\". "
+        "Reply with ONLY one JSON object matching this exact shape: "
+        '{"status":"ok"|"pin_prompt"|"signin_prompt"|"needs_access"|"unavailable",'
+        '"actions":[{"kind":"inspect_open_tab","conversation":"<id>","handle":"<verified-handle>"}],'
+        '"conversations":[{"conversation":"<id>","handle":"<verified-handle>","already_open":true,"is_direct":true,"prompt":null|"pin"|"signin",'
+        '"messages":[{"id":"<message-id>","author":"<author>","time":"<RFC3339-UTC>","from_me":false,"text":"<text>","attachments":[{"id":"<attachment-id>"}]}]}]}.'
+    )
+
+
+def harness_command(harness, binary, prompt):
+    if harness == "claude-code":
+        return [binary, "-p", prompt, "--output-format", "json", "--no-session-persistence"], {}
+    if harness == "codex":
+        return [binary, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--json", prompt], {}
+    if harness == "cursor":
+        return [binary, "-p", "--output-format", "json", "--trust", prompt], {}
+    if harness == "antigravity":
+        return [binary, "-p", prompt, "--output-format", "json", "--disable-slash-commands"], {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+    raise ValueError
+
+
+def extract_reply(harness, stdout):
+    if harness == "codex":
+        text = None
+        for line in stdout.splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line, object_pairs_hook=unique)
+            if not isinstance(event, dict):
                 raise ValueError
-            self._msg = {"id": mapping.get("data-message-id"), "author": mapping.get("data-author"),
-                         "time": mapping.get("data-time"), "from_me": mapping.get("data-from-me"),
-                         "parts": [], "attachments": []}
-        elif self._msg is not None and tag == "p":
-            self._in_p = True
-        elif self._msg is not None and "data-attachment-id" in mapping:
-            self._msg["attachments"].append({"id": mapping["data-attachment-id"]})
-
-    def handle_endtag(self, tag):
-        if tag == "p":
-            self._in_p = False
-        elif tag == "article" and self._msg is not None:
-            self._msg["text"] = "".join(self._msg.pop("parts"))
-            self.messages.append(self._msg)
-            self._msg = None
-
-    def handle_data(self, data):
-        if self._msg is not None and self._in_p:
-            self._msg["parts"].append(data)
-
-
-def parse_page(source, conversation, handle, html):
-    parser = PageParser()
-    parser.feed(html)
-    parser.close()
-    if parser.prompt is not None:
-        raise WaitForOwner
-    if (parser._msg is not None or parser.body.get("data-source") != source
-            or parser.body.get("data-chat-type") != "direct"
-            or parser.body.get("data-conversation") != conversation or parser.body.get("data-handle") != handle):
-        raise ValueError
-    incoming = []
-    for item in parser.messages:
-        if item["from_me"] == "true":
-            continue
-        if item["from_me"] != "false" or not all(isinstance(item[k], str) for k in ("id", "author", "time")):
+            if event.get("type") in ("turn.failed", "error"):
+                raise ValueError
+            item = event.get("item")
+            if (event.get("type") == "item.completed" and isinstance(item, dict)
+                    and item.get("type") == "agent_message" and isinstance(item.get("text"), str)):
+                text = item["text"]
+        if text is None:
             raise ValueError
-        incoming.append(item)
-    return incoming
+    else:
+        envelope = json.loads(stdout, object_pairs_hook=unique)
+        if not isinstance(envelope, dict):
+            raise ValueError
+        if harness in ("claude-code", "cursor"):
+            if envelope.get("type") != "result" or envelope.get("is_error") is not False or not isinstance(envelope.get("result"), str):
+                raise ValueError
+            text = envelope["result"]
+        elif harness == "antigravity":
+            if envelope.get("is_error") is True or envelope.get("status") == "ERROR" or envelope.get("error"):
+                raise ValueError
+            text = envelope.get("response") if isinstance(envelope.get("response"), str) else envelope.get("result")
+            if not isinstance(text, str):
+                raise ValueError
+        else:
+            raise ValueError
+    stripped = text.strip()
+    fenced = FENCE_RE.match(stripped)
+    if fenced:
+        stripped = fenced.group(1).strip()
+    return json.loads(stripped, object_pairs_hook=unique)
 
 
 def collect(source, verified_set, payload, positions):
@@ -165,18 +188,32 @@ def collect(source, verified_set, payload, positions):
     records, seen = [], set()
     for conv in payload["conversations"]:
         if (not isinstance(conv, dict)
-                or conv.keys() != {"conversation", "handle", "already_open", "is_direct", "html"}
+                or not CONV_REQUIRED <= conv.keys() <= CONV_ALLOWED
                 or conv["already_open"] is not True or conv["is_direct"] is not True
                 or conv["handle"] not in verified_set
                 or (conv["conversation"], conv["handle"]) not in inspected
-                or not store._is_id(conv["conversation"]) or not isinstance(conv["html"], str)):
+                or not store._is_id(conv["conversation"]) or not isinstance(conv["messages"], list)):
             raise ValueError
-        conversation, handle = conv["conversation"], conv["handle"]
+        prompt_kind = conv.get("prompt")
+        if prompt_kind in ("pin", "signin"):
+            raise WaitForOwner
+        if prompt_kind is not None:
+            raise ValueError
+        conversation = conv["conversation"]
         digest = sha256(conversation.encode("utf-8")).hexdigest()
         if digest in seen:
             raise ValueError
         seen.add(digest)
-        incoming = parse_page(source, conversation, handle, conv["html"])
+        incoming = []
+        for item in conv["messages"]:
+            if (not isinstance(item, dict) or item.keys() != MSG_KEYS
+                    or not isinstance(item["from_me"], bool)
+                    or not all(isinstance(item[k], str) for k in ("id", "author", "time", "text"))
+                    or not isinstance(item["attachments"], list)):
+                raise ValueError
+            if item["from_me"]:
+                continue
+            incoming.append(item)
         ids = [item["id"] for item in incoming]
         if len(set(ids)) != len(ids):
             raise ValueError
@@ -198,15 +235,15 @@ def execute(value, source, harness, timeout):
     handles = [entry["handle"] for entry in value["verified"] if entry["source"] == source]
     if not handles:
         return 0, [], original, ""
-    binary = shutil.which(HARNESSES[harness])
+    binary = find_binary(harness)
     if binary is None:
         return 4, [], original, "Selected local harness is not installed on this machine."
-    req = dict(schema=SCHEMA, kind="browser-read-request", source=source, mode="passive-open-tabs-only",
-               read_only=True, open_unread_tabs=False, verified_handles=handles, forbid_actions=FORBID_ACTIONS)
+    cmd, extra_env = harness_command(harness, binary, build_prompt(source, handles))
+    run_env = dict(os.environ, **extra_env) if extra_env else None
     try:
         proc = subprocess.run(
-            [binary], input=json.dumps(req, ensure_ascii=True, separators=(",", ":")),
-            encoding="utf-8", capture_output=True, timeout=timeout, check=False,
+            cmd, stdin=subprocess.DEVNULL, encoding="utf-8",
+            capture_output=True, timeout=timeout, env=run_env, check=False,
         )
     except (subprocess.TimeoutExpired, OSError, UnicodeError):
         return 1, [], original, INCOMPLETE
@@ -215,7 +252,8 @@ def execute(value, source, harness, timeout):
     positions = {entry["conversation"]: entry["last_message"] for entry in original}
     label = SOURCES[source]
     try:
-        code, records = collect(source, set(handles), json.loads(proc.stdout, object_pairs_hook=unique), positions)
+        payload = extract_reply(harness, proc.stdout)
+        code, records = collect(source, set(handles), payload, positions)
     except WaitForOwner:
         return 6, [], original, f"{label} asked for a sign-in or PIN; complete it in your browser and retry."
     except (ValueError, RecursionError, UnicodeError):

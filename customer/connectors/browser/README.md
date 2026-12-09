@@ -11,7 +11,14 @@ Both connectors start off (`default: "off"` in `x.manifest.json` and `linkedin.m
 
 ## Supported harnesses and usage
 
-Supported `--harness` / `OPENWIZ_BROWSER_HARNESS` names: `claude-code` (`claude`, default), `codex` (`codex`), `cursor` (`cursor`), `antigravity` (`antigravity`), and `openclaw` (`openclaw`).
+Supported `--harness` / `OPENWIZ_BROWSER_HARNESS` names and their non-interactive invocations:
+
+- `claude-code` (default): `claude -p <prompt> --output-format json --no-session-persistence`
+- `codex`: `codex exec --sandbox read-only --skip-git-repo-check --ephemeral --json <prompt>`
+- `cursor`: `cursor-agent -p --output-format json --trust <prompt>` (falls back to `agent` when `cursor-agent` is absent)
+- `antigravity`: `agy -p <prompt> --output-format json --disable-slash-commands` (with `AGY_CLI_DISABLE_AUTO_UPDATE=true`)
+
+Each harness receives one fixed read-only prompt naming the target source, verified handles, forbidden actions, PIN/sign-in stop rule, and exact JSON reply shape, with standard input closed.
 
 ```sh
 customer/connectors/browser/read x --harness claude-code < request.json
