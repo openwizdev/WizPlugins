@@ -789,6 +789,172 @@ class FilerTests(unittest.TestCase):
             self.assertNotIn(forbidden, source)
         self.assertEqual(stat.S_IMODE(FILER.stat().st_mode) & 0o111, 0o111)
 
+    def test_word_boundary_person_literal_matching_avoids_ordinary_word_false_positives(self):
+        people_doc = copy.deepcopy(PEOPLE_DOC)
+        people_doc["verified"].append({
+            "id": "person-ed",
+            "name": "Ed",
+            "identities": [
+                {"source": "x", "handle": "sam"},
+                {"source": "linkedin", "handle": "@eve"},
+                {"source": "x", "handle": "ava"},
+            ],
+            "verified": {"by": "owner", "on": "2031-01-04T00:00:00Z", "decision": "item-verify-ed"},
+        })
+        people_b64, people_blob = encode_json(people_doc)
+        st = self.read_state()
+        st["files"][PRIVATE_REPO]["people.json"] = people_b64
+        self.write_state(st)
+
+        verified_lits = [
+            {"person": "person-ada", "literals": ["Synthetic Ada", "+1 555 0100"]},
+            {"person": "person-bo", "literals": ["Synthetic Bo", "bo@example.com", "synthetic_bo"]},
+            {"person": "person-ed", "literals": ["Ed", "sam", "@eve", "ava"]},
+        ]
+        pf = {"repository": PRIVATE_REPO, "path": "people.json", "blob": people_blob, "verified": 3}
+
+        clean_bug = base_bug_item(
+            people_blob,
+            item="item-r1-clean",
+            verified_literals=verified_lits,
+            people_file=pf,
+            draft={
+                "title": "Export button failed on same available settings page",
+                "body": (
+                    "What goes wrong: every export attempt failed and never saved a file.\n\n"
+                    "What was expected: a file is saved or robo@example.com sees an error.\n\n"
+                    "How to see it: open settings and press Export."
+                ),
+                "labels": ["from-a-user"],
+            },
+        )
+        proc, recs = self.run_filer(clean_bug)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(recs[0]["result"], {"outcome": "passed"})
+        self.assertEqual(recs[1]["outcome"], "filed")
+
+        refused_cases = [
+            ("possessive-name", {"body": "Line one.\n\nEd's steps trigger the export error."}, "person-literal", "body", 3),
+            ("title-name", {"title": "Ed saw export button fail"}, "person-literal", "title", 1),
+            ("at-handle-exact", {"body": "Reported by @sam on settings."}, "person-literal", "body", 1),
+            ("at-prefixed-stripped", {"body": "Mentioned by eve on settings."}, "person-literal", "body", 1),
+            ("at-handle-prefix-not-person", {"body": "Reported by @sample on settings."}, "T3", "body", 1),
+        ]
+        for label, patch, exp_rule, exp_field, exp_line in refused_cases:
+            with self.subTest(case=label):
+                bug = base_bug_item(
+                    people_blob,
+                    item=f"item-r1-{label}",
+                    verified_literals=verified_lits,
+                    people_file=pf,
+                )
+                bug["draft"] = dict(bug["draft"], **patch)
+                p_ref, r_ref = self.run_filer(bug)
+                self.assertEqual(p_ref.returncode, 7, f"{label}: {p_ref.stderr}")
+                self.assertEqual(r_ref[0]["result"], {
+                    "outcome": "refused",
+                    "refusal": {"rule": exp_rule, "field": exp_field, "line": exp_line},
+                })
+
+    def test_duplicate_matching_requires_exact_title_body_or_content_word_set(self):
+        st = self.read_state()
+        st["issues"][PROJECT_REPO] = [
+            {
+                "number": 77,
+                "html_url": f"https://github.com/{PROJECT_REPO}/issues/77",
+                "title": "Export to PDF fails with an error on large files",
+                "body": "Exporting large files to PDF returns an error.",
+                "labels": [{"name": "from-a-user"}],
+                "milestone": None,
+                "state": "open",
+            },
+            {
+                "number": 78,
+                "html_url": f"https://github.com/{PROJECT_REPO}/issues/78",
+                "title": "X login fails on settings page",
+                "body": "Signing in to X fails from settings.",
+                "labels": [{"name": "from-a-user"}],
+                "milestone": None,
+                "state": "open",
+            },
+        ]
+        self.write_state(st)
+
+        csv_bug = base_bug_item(
+            self.people_blob,
+            item="item-r2-csv",
+            asked="exporting a big spreadsheet to csv errors out",
+            draft={
+                "title": "Export to CSV fails with an error on large files",
+                "body": "Exporting large files to CSV returns an error.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_csv, r_csv = self.run_filer(csv_bug)
+        self.assertEqual(p_csv.returncode, 0, p_csv.stderr)
+        self.assertEqual(r_csv[-1]["outcome"], "filed")
+        self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 3)
+
+        superset_bug = base_bug_item(
+            self.people_blob,
+            item="item-r2-superset",
+            asked="big files fail during export with timeout",
+            draft={
+                "title": "Export to PDF fails with an error on large files in dark mode",
+                "body": "Exporting large files to PDF fails only when dark mode is enabled.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_sup, r_sup = self.run_filer(superset_bug)
+        self.assertEqual(p_sup.returncode, 0, p_sup.stderr)
+        self.assertEqual(r_sup[-1]["outcome"], "filed")
+        self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 4)
+
+        single_char_bug = base_bug_item(
+            self.people_blob,
+            item="item-r2-single-char",
+            asked="logging into Y fails on the settings tab",
+            draft={
+                "title": "Y login fails on settings page",
+                "body": "Signing in to Y fails from settings.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_sc, r_sc = self.run_filer(single_char_bug)
+        self.assertEqual(p_sc.returncode, 0, p_sc.stderr)
+        self.assertEqual(r_sc[-1]["outcome"], "filed")
+        self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 5)
+
+        same_body_bug = base_bug_item(
+            self.people_blob,
+            item="item-r2-same-body",
+            asked="pdf export breaks on huge documents",
+            draft={
+                "title": "Large document PDF export crash",
+                "body": "Exporting large files to PDF returns an error.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_body, r_body = self.run_filer(same_body_bug)
+        self.assertEqual(p_body.returncode, 0, p_body.stderr)
+        self.assertEqual(r_body[-1]["outcome"], "linked")
+        self.assertEqual(r_body[-1]["issue"], f"https://github.com/{PROJECT_REPO}/issues/77")
+
+        same_tokens_bug = base_bug_item(
+            self.people_blob,
+            item="item-r2-same-tokens",
+            asked="x sign in fails in settings",
+            draft={
+                "title": "The X login fails on the settings page",
+                "body": "Different description for the same X login problem.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_tok, r_tok = self.run_filer(same_tokens_bug)
+        self.assertEqual(p_tok.returncode, 0, p_tok.stderr)
+        self.assertEqual(r_tok[-1]["outcome"], "linked")
+        self.assertEqual(r_tok[-1]["issue"], f"https://github.com/{PROJECT_REPO}/issues/78")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
