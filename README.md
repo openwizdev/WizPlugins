@@ -39,3 +39,7 @@ commit from the copied snapshot above). WizBar changes follow that initial copy.
 New OpenWiz contributions are licensed under the Apache License, Version 2.0 (`LICENSE`). Parts derived from those upstream projects remain under the MIT License. Sawyer Hood’s original notice, copyright line and permission text, is in `THIRD_PARTY_LICENSES/LICENSE-MIT-sawyer-hood`. Michael Yong’s original plugin notice stays in `wizbar/LICENSE` and is also kept in `THIRD_PARTY_LICENSES/LICENSE-MIT-michael-yong`. See `NOTICE`.
 
 See the [public privacy and attribution audit](docs/verification/public-audit.md).
+
+```sh
+exit 7
+```
