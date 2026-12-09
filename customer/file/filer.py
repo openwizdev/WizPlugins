@@ -44,7 +44,7 @@ INVENTED_RE = re.compile(r"\b(?:for example|e\.g\.|invented|hypothetical|synthet
 ABBREV_RE = re.compile(r"\b(?:e\.g|i\.e|etc|vs|cf)\.", re.IGNORECASE)
 SENT_END_RE = re.compile(r"[.!?](?=\s|$)")
 COMMENT_RE = re.compile(r"^\s*(?:#+|//+|/?\*+|>+|--)?\s*")
-PHONE_SPAN_RE = re.compile(r"(?<!\w)\+?\d[\d .()-]{5,}\d(?!\w)")
+PHONE_SPAN_RE = re.compile(r"(?<!\w)\+?\d[\d .()-]{5,}\d(?!\w)", re.ASCII)
 HANDLE_AT_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_][A-Za-z0-9_-]{1,}")
 
 
@@ -439,7 +439,11 @@ def phone_digits(text):
 
 
 def word_boundary_match(low, token):
-    return bool(token) and bool(re.search(rf"(?<!\w){re.escape(token)}(?!\w)", low))
+    if not token:
+        return False
+    left = r"(?<![A-Za-z0-9_])" if token[0].isascii() and (token[0].isalnum() or token[0] in "_@") else ""
+    right = r"(?![A-Za-z0-9_])" if token[-1].isascii() and (token[-1].isalnum() or token[-1] == "_") else ""
+    return bool(re.search(rf"{left}{re.escape(token)}{right}", low))
 
 
 def person_literal_match(line, person_lits):
