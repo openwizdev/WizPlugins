@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from urllib.parse import quote
 
 sys.dont_write_bytecode = True
@@ -44,7 +45,9 @@ INVENTED_RE = re.compile(r"\b(?:for example|e\.g\.|invented|hypothetical|synthet
 ABBREV_RE = re.compile(r"\b(?:e\.g|i\.e|etc|vs|cf)\.", re.IGNORECASE)
 SENT_END_RE = re.compile(r"[.!?](?=\s|$)")
 COMMENT_RE = re.compile(r"^\s*(?:#+|//+|/?\*+|>+|--)?\s*")
-PHONE_SPAN_RE = re.compile(r"(?<!\w)\+?\d[\d .()-]{5,}\d(?!\w)", re.ASCII)
+PHONE_SPAN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[+＋]?\d[\d .()\u3000\uff0e\uff08\uff09\uff0d\u2010\u2011\u2013\u2014-]{5,}\d(?![A-Za-z0-9_])"
+)
 HANDLE_AT_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_][A-Za-z0-9_-]{1,}")
 
 
@@ -435,7 +438,12 @@ def asked_sentences(asked):
 
 
 def phone_digits(text):
-    return re.sub(r"\D", "", text)
+    out = []
+    for ch in text:
+        d = unicodedata.decimal(ch, None)
+        if d is not None:
+            out.append(str(d))
+    return "".join(out)
 
 
 def word_boundary_match(low, token):
