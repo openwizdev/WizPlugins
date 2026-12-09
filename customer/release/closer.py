@@ -11,6 +11,7 @@ VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REPORT_LINE = re.compile(r"Report: #([1-9][0-9]*)")
+COMMIT_URL_RE = re.compile(r"^https://api\.github\.com/repos/([^/]+/[^/]+)/commits/([0-9a-f]{40})$")
 
 
 class CloseError(Exception):
@@ -51,6 +52,20 @@ def gh_api(endpoint, method="GET", payload=None, token=None, timeout=30):
         return strict_json(res.stdout) if res.stdout.strip() else {}
     except ValueError:
         return None
+
+
+def gh_api_pages(endpoint, token=None, timeout=30, per_page=100):
+    items = []
+    sep = "&" if "?" in endpoint else "?"
+    page = 1
+    while True:
+        chunk = gh_api(f"{endpoint}{sep}per_page={per_page}&page={page}", token=token, timeout=timeout)
+        if not isinstance(chunk, list):
+            return None
+        items.extend(chunk)
+        if len(chunk) < per_page:
+            return items
+        page += 1
 
 
 def login_of(user):
@@ -118,8 +133,10 @@ def verify_private_target(private_repo, owner_login):
     if otype == "User":
         matched = ologin == owner_login
     elif otype == "Organization":
-        orgs = gh_api("user/orgs")
-        matched = isinstance(orgs, list) and any(login_of(o) == ologin for o in orgs)
+        orgs = gh_api_pages("user/orgs")
+        if orgs is None:
+            raise CloseError(1, "Private target refused: cannot read owner organizations.")
+        matched = any(login_of(o) == ologin for o in orgs)
     else:
         matched = False
     branch = meta.get("default_branch")
@@ -161,40 +178,115 @@ def report_link_number(body):
     return int(m.group(1))
 
 
+def pr_closes_brief(body, project, brief_num):
+    target = f"closes {project}#{brief_num}".lower()
+    for line in (body or "").replace("\r\n", "\n").split("\n"):
+        if line.startswith("Closes ") and line.lower() == target:
+            return True
+    return False
+
+
+def last_closed_event(timeline, project):
+    last = None
+    for ev in timeline:
+        if isinstance(ev, dict) and ev.get("event") == "closed":
+            last = ev
+    if last is None:
+        return None
+    raw_sha = last.get("commit_id")
+    sha = raw_sha if isinstance(raw_sha, str) and SHA_RE.fullmatch(raw_sha) else None
+    repo = None
+    curl = last.get("commit_url")
+    if sha is not None and curl is not None:
+        m = COMMIT_URL_RE.fullmatch(curl) if isinstance(curl, str) else None
+        if m and m.group(2) == sha:
+            repo = m.group(1).lower()
+        else:
+            sha = None
+    closed_pr = None
+    src = (last.get("source") or {}).get("issue") if isinstance(last.get("source"), dict) else None
+    if isinstance(src, dict) and src.get("pull_request") and isinstance(src.get("number"), int):
+        closed_pr = (((src.get("repository") or {}).get("full_name") or project).lower(), src["number"])
+    return sha, repo, closed_pr
+
+
+def closed_event_names_pr(closed_info, pr_repo, pr_num, msha):
+    if not closed_info:
+        return False
+    closed_sha, closed_repo, closed_pr = closed_info
+    if closed_pr is not None and closed_pr == (pr_repo.lower(), pr_num):
+        return True
+    if closed_sha is not None and msha == closed_sha:
+        return closed_repo is None or closed_repo == pr_repo.lower()
+    return False
+
+
 def find_fixed_issues(project, version, record_authors, pins):
-    all_issues = gh_api(f"repos/{project}/issues?state=all&per_page=100")
-    if not isinstance(all_issues, list):
-        raise CloseError(1, "Cannot list project issues.")
+    report_issues = gh_api_pages(f"repos/{project}/issues?state=all&labels=from-a-user")
+    if report_issues is None:
+        raise CloseError(1, "Cannot list project reports.")
     reports = {
-        it["number"]: it for it in all_issues
+        it["number"]: it for it in report_issues
         if isinstance(it, dict) and "pull_request" not in it and login_of(it.get("user")) in record_authors
         and any(isinstance(l, dict) and l.get("name") == "from-a-user" for l in it.get("labels") or [])
     }
+    milestones = gh_api_pages(f"repos/{project}/milestones?state=all")
+    if milestones is None:
+        raise CloseError(1, "Cannot list project milestones.")
+    milestone_num = next(
+        (m.get("number") for m in milestones if isinstance(m, dict) and m.get("title") == version and isinstance(m.get("number"), int)),
+        None,
+    )
+    if milestone_num is None:
+        return []
+    brief_issues = gh_api_pages(f"repos/{project}/issues?state=closed&milestone={milestone_num}")
+    if brief_issues is None:
+        raise CloseError(1, "Cannot list milestone briefs.")
     fixed = {}
-    for brief in sorted(all_issues, key=lambda x: x.get("number", 0)):
-        if "pull_request" in brief or login_of(brief.get("user")) not in record_authors:
+    for brief in sorted(brief_issues, key=lambda x: x.get("number", 0)):
+        if not isinstance(brief, dict) or "pull_request" in brief or brief.get("state") != "closed":
+            continue
+        if login_of(brief.get("user")) not in record_authors:
             continue
         if (brief.get("milestone") or {}).get("title") != version:
             continue
         rnum = report_link_number(brief.get("body", ""))
         if rnum not in reports or rnum in fixed:
             continue
-        timeline = gh_api(f"repos/{project}/issues/{brief['number']}/timeline?per_page=100") or []
+        timeline = gh_api_pages(f"repos/{project}/issues/{brief['number']}/timeline")
+        if timeline is None:
+            raise CloseError(1, f"Cannot read timeline for brief #{brief['number']}.")
+        closed_info = last_closed_event(timeline, project)
+        candidates = []
+        seen = set()
         for ev in timeline:
-            src = ((ev.get("source") or {}).get("issue") or {}) if isinstance(ev, dict) else {}
-            if not src.get("pull_request"):
+            if not isinstance(ev, dict) or ev.get("event") not in ("cross-referenced", "closed"):
+                continue
+            src = ((ev.get("source") or {}).get("issue") or {})
+            if not src.get("pull_request") or not isinstance(src.get("number"), int):
                 continue
             pr_repo = (src.get("repository") or {}).get("full_name") or project
-            pr_num = src.get("number")
+            pr_num = src["number"]
+            key = (pr_repo.lower(), pr_num)
+            if key not in seen:
+                seen.add(key)
+                candidates.append((pr_repo, pr_num))
+        for pr_repo, pr_num in candidates:
             target_sha = pins.get(pr_repo.lower())
-            if not target_sha or not isinstance(pr_num, int):
+            if not target_sha:
                 continue
             pr = gh_api(f"repos/{pr_repo}/pulls/{pr_num}")
-            msha = pr.get("merge_commit_sha") if isinstance(pr, dict) and pr.get("merged") else None
+            if not isinstance(pr, dict):
+                raise CloseError(1, f"Cannot read pull request {pr_repo}#{pr_num}.")
+            msha = pr.get("merge_commit_sha") if pr.get("merged") else None
             if not isinstance(msha, str) or not SHA_RE.fullmatch(msha):
                 continue
+            if not (pr_closes_brief(pr.get("body"), project, brief["number"]) or closed_event_names_pr(closed_info, pr_repo, pr_num, msha)):
+                continue
             cmp_res = gh_api(f"repos/{pr_repo}/compare/{msha}...{target_sha}")
-            if isinstance(cmp_res, dict) and cmp_res.get("status") in ("identical", "ahead"):
+            if not isinstance(cmp_res, dict):
+                raise CloseError(1, f"Cannot compare {pr_repo} {msha} against release pin.")
+            if cmp_res.get("status") in ("identical", "ahead"):
                 fixed[rnum] = f"{pr_repo}#{pr_num}"
                 break
     return sorted(fixed.items())
@@ -263,9 +355,9 @@ def reconcile_private(private_repo, branch, issue_url, version, release_url, dra
 
 def reconcile_public(project, issue_num, version, record_authors, app_token):
     comment_text = f"Fixed in {version}."
-    comments = gh_api(f"repos/{project}/issues/{issue_num}/comments?per_page=100", token=app_token)
+    comments = gh_api_pages(f"repos/{project}/issues/{issue_num}/comments", token=app_token)
     issue = gh_api(f"repos/{project}/issues/{issue_num}", token=app_token)
-    if not isinstance(comments, list) or not isinstance(issue, dict):
+    if comments is None or not isinstance(issue, dict):
         raise CloseError(8, f"Cannot read public issue #{issue_num}.")
     has_comment = any(c.get("body") == comment_text and login_of(c.get("user")) in record_authors for c in comments)
     is_closed = issue.get("state") == "closed"
@@ -273,8 +365,8 @@ def reconcile_public(project, issue_num, version, record_authors, app_token):
     if not has_comment:
         if gh_api(f"repos/{project}/issues/{issue_num}/comments", method="POST", payload={"body": comment_text}, token=app_token) is None:
             raise CloseError(8, f"Uncertain comment post on #{issue_num}.")
-        rb = gh_api(f"repos/{project}/issues/{issue_num}/comments?per_page=100", token=app_token)
-        if not isinstance(rb, list) or not any(c.get("body") == comment_text and login_of(c.get("user")) in record_authors for c in rb):
+        rb = gh_api_pages(f"repos/{project}/issues/{issue_num}/comments", token=app_token)
+        if rb is None or not any(c.get("body") == comment_text and login_of(c.get("user")) in record_authors for c in rb):
             raise CloseError(8, f"Read-back of comment on #{issue_num} failed.")
         did_write = True
     if not is_closed:

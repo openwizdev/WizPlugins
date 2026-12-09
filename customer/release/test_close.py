@@ -28,6 +28,7 @@ FIX_SHA_1 = "1" * 40
 FIX_SHA_WS = "2" * 40
 LATE_SHA = "3" * 40
 UNPINNED_SHA = "4" * 40
+MENTION_SHA = "5" * 40
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import base64, json, os, sys
@@ -744,8 +745,9 @@ class ReleaseCloserTests(unittest.TestCase):
 
         with self.subTest(case="closed-event-commit-id-accepts-closing-pr-and-skips-mention"):
             st = base_state()
+            st["compares"][f"{PROJECT}:{MENTION_SHA}...{TAG_SHA}"] = "ahead"
             st["pulls"][f"{PROJECT}#9303"] = {
-                "number": 9303, "merged": True, "merge_commit_sha": FIX_SHA_1, "body": "see #9200",
+                "number": 9303, "merged": True, "merge_commit_sha": MENTION_SHA, "body": "see #9200",
             }
             st["pulls"][f"{PROJECT}#9301"]["body"] = "Merged fix without qualified closing line."
             st["issues"][PROJECT]["9200"]["timeline"] = [
