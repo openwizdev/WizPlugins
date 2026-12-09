@@ -13,10 +13,11 @@ const FAKE_GH = path.resolve(FEED_DIR, "../test-fixtures/feed/fake-gh.mjs");
 const REPO = "syn-owner/syn-app";
 const SHA = "1111111111111111111111111111111111111111";
 
-function apiEntry(endpoint, body, status = 0, stderr = "") {
+function apiEntry(endpoint, body, status = 0, stderr = "", headers = null) {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   return {
-    args: ["api", "--method", "GET", endpoint],
-    stdout: typeof body === "string" ? body : JSON.stringify(body),
+    args: ["api", "--method", "GET", "--include", endpoint],
+    stdout: headers ? `HTTP/2.0 200 OK\r\n${headers}\r\n\r\n${payload}` : payload,
     stderr,
     status,
   };
@@ -144,6 +145,7 @@ function baseScenario() {
     apiEntry(`repos/${REPO}/issues?state=open&per_page=100`, issues),
     apiEntry(`repos/${REPO}/issues/comments?per_page=100`, comments),
     apiEntry(`repos/${REPO}/pulls?state=open&per_page=100`, pulls),
+    apiEntry(`repos/${REPO}/rules/branches/main?per_page=100`, [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } }]),
     apiEntry(`repos/${REPO}/commits/${SHA}/check-runs?per_page=100`, { check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] }),
     apiEntry(`repos/${REPO}/issues/21/dependencies/blocked_by?per_page=100`, [{ number: 19, state: "open", state_reason: null, labels: [{ name: "ready-for-agent" }] }]),
     apiEntry(`repos/${REPO}/issues/22/dependencies/blocked_by?per_page=100`, [{ number: 18, state: "closed", state_reason: "not_planned", labels: [] }]),
@@ -188,18 +190,18 @@ test("produces all kinds, reports release unavailable in v1, stays read-only, an
     drivers: { boat: true },
   });
   const resolvedResponses = baseScenario().map((e) => {
-    if (e.args[3] === `repos/${REPO}/issues/comments?per_page=100`) {
+    if (e.args[4] === `repos/${REPO}/issues/comments?per_page=100`) {
       const list = JSON.parse(e.stdout);
       list.push(
         { id: 3001, issue_url: `https://api.github.com/repos/${REPO}/issues/10`, user: { login: "syn-owner" }, created_at: "2026-11-28T10:10:00Z", body: "Approved." },
         { id: 3002, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, user: { login: "syn-owner" }, created_at: "2026-11-28T10:11:00Z", body: "Yes" },
         { id: 3003, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, user: { login: "openwiz[bot]" }, created_at: "2026-11-28T10:12:00Z", body: "<!-- openwiz:status v1 -->\nagent: builder\nstate: working\nstep: Resumed\n" },
       );
-      return apiEntry(e.args[3], list);
+      return apiEntry(e.args[4], list);
     }
-    if (e.args[3] === `repos/${REPO}/pulls?state=open&per_page=100`) return apiEntry(e.args[3], []);
-    if (e.args[3] === `repos/${REPO}/issues/21/dependencies/blocked_by?per_page=100`) {
-      return apiEntry(e.args[3], [{ number: 19, state: "closed", state_reason: "completed", labels: [] }]);
+    if (e.args[4] === `repos/${REPO}/pulls?state=open&per_page=100`) return apiEntry(e.args[4], []);
+    if (e.args[4] === `repos/${REPO}/issues/21/dependencies/blocked_by?per_page=100`) {
+      return apiEntry(e.args[4], [{ number: 19, state: "closed", state_reason: "completed", labels: [] }]);
     }
     return e;
   });
@@ -354,29 +356,27 @@ test("R2: paginates all GitHub lists in budget and leaves prior cards unresolved
   assert.equal(paged.byId.get(`blocker:${REPO}#1001`)?.needs_owner, false);
   assert.equal(paged.byId.get(`key:${REPO}#1000:500`)?.needs_owner, true);
   assert.equal(paged.byId.get(`pr:${REPO}#101@${SHA}`)?.needs_owner, true);
+  const linkSb = makeSandbox(t, [
+    apiEntry(`repos/${REPO}/issues?state=open&per_page=100`, [{ number: 1, title: "P1", state: "open", labels: [], created_at: "2026-11-28T08:00:00Z" }], 0, "", `Link: <https://api.github.com/repos/${REPO}/issues?state=open&per_page=100&after=syn&page=2>; rel="next"`),
+    apiEntry(`repos/${REPO}/issues?state=open&per_page=100&after=syn&page=2`, [{ number: 2, title: "P2 blocker", state: "open", labels: [{ name: "ready-for-human" }], created_at: "2026-11-28T08:01:00Z" }], 0, "", 'ETag: "syn"'),
+    apiEntry(`repos/${REPO}/issues/comments?per_page=100`, [], 0, "", 'ETag: "syn"'),
+    apiEntry(`repos/${REPO}/pulls?state=open&per_page=100`, [], 0, "", 'ETag: "syn"'),
+  ]);
+  assert.equal(linkSb.run().status, 0);
+  assert.equal(linkSb.readFeed().cards.some((c) => c.id === `blocker:${REPO}#2`), true);
 });
-
 test("R3: setting-proposal resolves only on owner answer or record-author owner answered: yes|no", async (t) => {
   const issue = { number: 30, title: "0.2.0 T4: proposal host", state: "open", labels: [{ name: "ready-for-agent" }], created_at: "2026-12-08T08:00:00Z" };
   const proposal = { id: 10, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, user: { login: "openwiz[bot]" }, created_at: "2026-12-08T09:00:00Z", body: "openwiz:setting-proposal v1\npath: roles.builder.effort\ncurrent: medium\nproposed: high\nreason: Two builds stalled.\nrole: orchestrator\n" };
   for (const [login, body, resolved] of [
-    ["openwiz[bot]", "Yes, I'll take the ticket.", false],
-    ["openwiz[bot]", "Approved for next sprint.", false],
-    ["syn-owner", "Wait a second.\nYes?", false],
-    ["untrusted-user", "owner answered: yes", false],
-    ["openwiz[bot]", "owner answered: yes", true],
-    ["openwiz[bot]", "owner answered: no", true],
-    ["syn-owner", "Yes", true],
+    ["openwiz[bot]", "Yes, I'll take the ticket.", false], ["openwiz[bot]", "Approved for next sprint.", false],
+    ["syn-owner", "Wait a second.\nYes?", false], ["untrusted-user", "owner answered: yes", false],
+    ["openwiz[bot]", "owner answered: yes", true], ["openwiz[bot]", "owner answered: no", true], ["syn-owner", "Yes", true],
   ]) {
-    const { byId } = await runDirect(t, {
-      [`repos/${REPO}/issues?state=open&per_page=100`]: { body: [issue] },
-      [`repos/${REPO}/issues/comments?per_page=100`]: { body: [proposal, { id: 11, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, user: { login }, created_at: "2026-12-08T10:00:00Z", body }] },
-      [`repos/${REPO}/pulls?state=open&per_page=100`]: { body: [] },
-    });
+    const { byId } = await runDirect(t, { [`repos/${REPO}/issues?state=open&per_page=100`]: { body: [issue] }, [`repos/${REPO}/issues/comments?per_page=100`]: { body: [proposal, { id: 11, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, user: { login }, created_at: "2026-12-08T10:00:00Z", body }] }, [`repos/${REPO}/pulls?state=open&per_page=100`]: { body: [] } });
     assert.deepEqual({ needs_owner: byId.get(`setting:${REPO}#30:10`)?.needs_owner, resolved_at: byId.get(`setting:${REPO}#30:10`)?.resolved_at }, resolved ? { needs_owner: false, resolved_at: "2026-12-08T10:00:00Z" } : { needs_owner: true, resolved_at: null }, `${login}: ${body}`);
   }
 });
-
 test("R4: pr-ready-to-merge requires green ruleset checks and fails closed on missing or failed ruleset", async (t) => {
   const pr = { number: 42, title: "#41: ready PR", state: "open", draft: false, merged_at: null, head: { sha: SHA }, base: { ref: "main" }, labels: [] };
   const approve = { id: 20, issue_url: `https://api.github.com/repos/${REPO}/issues/42`, user: { login: "openwiz[bot]" }, created_at: "2026-12-08T09:15:00Z", body: `VERDICT: APPROVE at ${SHA}` };
@@ -384,6 +384,8 @@ test("R4: pr-ready-to-merge requires green ruleset checks and fails closed on mi
   const rule = (names) => [{ type: "required_status_checks", parameters: { required_status_checks: names.map((context) => ({ context })) } }];
   const green = await runDirect(t, { ...base, [`repos/${REPO}/rules/branches/main?per_page=100`]: { body: rule(["wizbar-checks"]) }, [`repos/${REPO}/commits/${SHA}/check-runs?per_page=100`]: { body: { check_runs: [{ id: 1, name: "wizbar-checks", status: "completed", conclusion: "failure", started_at: "2026-12-08T09:18:00Z" }, { id: 2, name: "wizbar-checks", status: "completed", conclusion: "success", started_at: "2026-12-08T09:20:00Z" }, { id: 3, name: "t3-checks", status: "in_progress", conclusion: null }] } } });
   assert.equal(green.byId.get(`pr:${REPO}#42@${SHA}`)?.needs_owner, true);
+  const rerunFail = await runDirect(t, { ...base, [`repos/${REPO}/rules/branches/main?per_page=100`]: { body: rule(["wizbar-checks"]) }, [`repos/${REPO}/commits/${SHA}/check-runs?per_page=100`]: { body: { check_runs: [{ id: 1, name: "wizbar-checks", status: "completed", conclusion: "success", started_at: "2026-12-08T09:18:00Z" }, { id: 2, name: "wizbar-checks", status: "completed", conclusion: "failure", started_at: "2026-12-08T09:20:00Z" }] } } });
+  assert.equal(rerunFail.byId.has(`pr:${REPO}#42@${SHA}`), false);
   const missingReq = await runDirect(t, { ...base, [`repos/${REPO}/rules/branches/main?per_page=100`]: { body: rule(["wizbar-checks", "privacy"]) }, [`repos/${REPO}/commits/${SHA}/check-runs?per_page=100`]: { body: { check_runs: [{ id: 1, name: "wizbar-checks", status: "completed", conclusion: "success" }, { id: 2, name: "privacy", status: "in_progress", conclusion: null }] } } });
   assert.equal(missingReq.byId.has(`pr:${REPO}#42@${SHA}`), false);
   const failedRules = await runDirect(t, { ...base, [`repos/${REPO}/commits/${SHA}/check-runs?per_page=100`]: { body: { check_runs: [{ id: 1, name: "wizbar-checks", status: "completed", conclusion: "success" }] } } });
