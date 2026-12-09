@@ -1,0 +1,9 @@
+{
+  "schema": "openwiz.context-engine.v1",
+  "kind": "connector-manifest",
+  "id": "x",
+  "source": "x",
+  "scopes": [],
+  "default": "off",
+  "requirements": {"account": "The owner's own browser, signed in to X by the owner", "plan": "none"}
+}
