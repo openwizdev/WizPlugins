@@ -438,15 +438,18 @@ def phone_digits(text):
     return re.sub(r"\D", "", text)
 
 
+def word_boundary_match(low, token):
+    return bool(token) and bool(re.search(rf"(?<!\w){re.escape(token)}(?!\w)", low))
+
+
 def person_literal_match(line, person_lits):
     low = line.casefold()
     spans = [phone_digits(m[0]) for m in PHONE_SPAN_RE.finditer(line)]
     for lit in person_lits:
-        if lit.casefold() in low:
+        lit_low = lit.casefold()
+        if word_boundary_match(low, lit_low):
             return True
-        if "@" not in lit and " " not in lit and len(lit) >= 3 and f"@{lit.casefold()}" in low:
-            return True
-        if lit.startswith("@") and len(lit) >= 4 and lit[1:].casefold() in low:
+        if lit_low.startswith("@") and len(lit_low) >= 2 and word_boundary_match(low, lit_low[1:]):
             return True
         digs = phone_digits(lit)
         if len(digs) >= 7 and not re.search(r"[A-Za-z]", lit):
@@ -501,7 +504,7 @@ def check_privacy(draft, asked, verified_literals, owner_literals):
 
 
 def content_tokens(text):
-    return {w for w in normalize_words(text).split() if w not in STOPWORDS and len(w) > 1}
+    return {w for w in normalize_words(text).split() if w not in STOPWORDS}
 
 
 def find_matching_open_issues(project, draft, token, clear_token=False):
@@ -530,10 +533,8 @@ def find_matching_open_issues(project, draft, token, clear_token=False):
             raise FilerError("incomplete open issue record")
         i_title = normalize_words(t)
         i_toks = content_tokens(t)
-        union = d_toks | i_toks
-        inter = d_toks & i_toks
         if (i_title == d_title or (d_body and normalize_words(b) == d_body)
-                or (len(inter) >= 3 and union and len(inter) / len(union) >= 0.65)):
+                or (d_toks and i_toks == d_toks)):
             matches.append(it)
     return matches
 

@@ -442,7 +442,6 @@ class FilerTests(unittest.TestCase):
         return proc, records
 
     def test_clean_draft_files_one_issue_creates_label_once_and_preserves_private_data(self):
-        # comment-ok: catches: wrong label/milestone, missing read-back, leaking person info, or clobbering existing private records.
         proc, recs = self.run_filer(base_bug_item(self.people_blob))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual([r["kind"] for r in recs], ["privacy-gate", "filing-result"])
@@ -498,7 +497,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(len(label_posts), 1)
 
     def test_matching_open_issue_links_without_filing_and_ambiguous_match_prevents_writes(self):
-        # comment-ok: catches: filing duplicate issues or guessing when multiple open issues match.
         st = self.read_state()
         existing_url = f"https://github.com/{PROJECT_REPO}/issues/9001"
         st["issues"][PROJECT_REPO] = [{
@@ -538,7 +536,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(writes, [])
 
     def test_privacy_gate_refuses_planted_literals_copied_sentences_and_unavailable_lists(self):
-        # comment-ok: catches: leaking verified customer names/numbers/handles/emails, owner literals, copied sentences, or partial people_file hand-offs.
         cases = [
             ("name", {"title": "Synthetic Bo sees export button fail"}, "person-literal", "title", 1),
             ("phone", {"body": "Line one.\n\nCall +1 555 0100 for details."}, "person-literal", "body", 3),
@@ -593,7 +590,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual([c for c in self.read_state()["calls"] if c.get("method") in ("POST", "PUT")], [])
 
     def test_first_issue_hold_waits_for_exact_owner_yes_digest(self):
-        # comment-ok: catches: filing the first public issue before owner yes or accepting a digest for different text.
         bug = base_bug_item(self.people_blob, hold={"first": True, "owner_yes": None})
         proc, recs = self.run_filer(bug)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -619,7 +615,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 1)
 
     def test_security_and_unsure_route_to_private_advisory_never_issue(self):
-        # comment-ok: catches: security/unsure items leaking into public issues, missing privacy gate, or storing advisory links.
         for sec in ("yes", "unsure"):
             with self.subTest(security=sec):
                 bug = base_bug_item(
@@ -664,7 +659,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(recs_bad[-1]["outcome"], "refused")
 
     def test_identity_app_first_and_owner_fallback_without_prompting(self):
-        # comment-ok: catches: failing to use minted App token, leaking token, or failing to fall back to owner login.
         app_token = "syn_app_token_999"
         proc, recs = self.run_filer(base_bug_item(self.people_blob), extra_env={
             "OPENWIZ_TOKEN_SERVICE": str(self.ts),
@@ -699,7 +693,6 @@ class FilerTests(unittest.TestCase):
         self.assertFalse(any("auth" in (c.get("args") or []) for c in self.read_state()["calls"]))
 
     def test_lost_create_response_reconciles_by_read_and_partial_write_retries_safely(self):
-        # comment-ok: catches: blind double-create on lost response or duplicating/losing private entries on retry.
         st0 = self.read_state()
         st0["drop_label_create"] = True
         self.write_state(st0)
@@ -763,7 +756,6 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(len(adv_posts), 1)
 
     def test_boundaries_invalid_input_incomplete_read_and_no_send_path(self):
-        # comment-ok: catches: accepting duplicate keys/extra args, writing after truncated reads, or introducing any send path.
         for label, raw, args in [
             ("extra-arg", json.dumps(base_bug_item(self.people_blob)), ("--extra",)),
             ("duplicate-key", '{"schema":"openwiz.customer-loop.v1","schema":"openwiz.customer-loop.v1"}', ()),
