@@ -1,0 +1,107 @@
+✔ produces all kinds, reports release unavailable in v1, stays read-only, and resolves cleanly across runs (656.720471ms)
+✔ enforces request budget and lists unread sources under unavailable without silently dropping them (107.208329ms)
+✔ withholds private titles, blocks invalid comment forms, and survives failed reads without leaking stderr (137.95397ms)
+✔ invalid CLI arguments exit 2 with zero gh calls and preserve existing feed file (36.937584ms)
+✖ R1: spec-to-approve and sibling guards reject negated, go/hold, and mid-body prose (16.796442ms)
+✖ R2: paginates all GitHub lists in budget and leaves prior cards unresolved on unread pages (5.523484ms)
+✖ R3: setting-proposal resolves only on owner answer or record-author owner answered: yes|no (2.406413ms)
+✖ R4: pr-ready-to-merge requires green ruleset checks and fails closed on missing or failed ruleset (1.287856ms)
+✔ replaces an existing destination with the complete new contents (12.629003ms)
+✔ publishes raw bytes without altering them and creates missing parent directories (3.38704ms)
+✔ forced failure before rename preserves previous contents, surfaces the error, and removes its temp file (4.208718ms)
+✔ forced failure during write preserves previous contents, surfaces the error, and removes its temp file (1.896514ms)
+✔ overlapping calls use distinct temporary files and leave one complete result with no temp files (10.092221ms)
+✔ rejects invalid destination or unserialized contents without touching the filesystem (1.231176ms)
+✔ real OS rename failure over an existing directory surfaces the error and leaves no temp file (3.944538ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 11
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1022.010201
+
+✖ failing tests:
+
+test at producer.test.mjs:303:1
+✖ R1: spec-to-approve and sibling guards reject negated, go/hold, and mid-body prose (16.796442ms)
+  AssertionError [ERR_ASSERTION]: This is not approved yet.
+  + actual - expected
+  
+    {
+  +   needs_owner: false,
+  +   resolved_at: '2026-12-08T12:00:00Z'
+  -   needs_owner: true,
+  -   resolved_at: null
+    }
+  
+      at TestContext.<anonymous> (feed/producer.test.mjs:311:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { needs_owner: false, resolved_at: '2026-12-08T12:00:00Z' },
+    expected: { needs_owner: true, resolved_at: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at producer.test.mjs:321:1
+✖ R2: paginates all GitHub lists in budget and leaves prior cards unresolved on unread pages (5.523484ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(unread.feed.unavailable.some((u) => u.source === `${REPO}:issues`))
+  
+      at TestContext.<anonymous> (feed/producer.test.mjs:332:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at producer.test.mjs:359:1
+✖ R3: setting-proposal resolves only on owner answer or record-author owner answered: yes|no (2.406413ms)
+  AssertionError [ERR_ASSERTION]: openwiz[bot]: Yes, I'll take the ticket.
+  + actual - expected
+  
+    {
+  +   needs_owner: false,
+  +   resolved_at: '2026-12-08T10:00:00Z'
+  -   needs_owner: true,
+  -   resolved_at: null
+    }
+  
+      at TestContext.<anonymous> (feed/producer.test.mjs:376:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { needs_owner: false, resolved_at: '2026-12-08T10:00:00Z' },
+    expected: { needs_owner: true, resolved_at: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at producer.test.mjs:380:1
+✖ R4: pr-ready-to-merge requires green ruleset checks and fails closed on missing or failed ruleset (1.287856ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + undefined
+  - true
+  
+      at TestContext.<anonymous> (feed/producer.test.mjs:386:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
