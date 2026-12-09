@@ -1039,6 +1039,79 @@ class FilerTests(unittest.TestCase):
         self.assertEqual(r_ok[1]["outcome"], "filed")
         self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 1)
 
+    def test_privacy_gate_refuses_unicode_and_fullwidth_phone_numbers(self):
+        people_doc = copy.deepcopy(PEOPLE_DOC)
+        people_doc["verified"].append({
+            "id": "person-fw",
+            "name": "Synthetic Fw",
+            "identities": [{"source": "x", "handle": "＋１ ５５５－０１９９"}],
+            "verified": {"by": "owner", "on": "2031-01-04T00:00:00Z", "decision": "item-verify-fw"},
+        })
+        people_b64, people_blob = encode_json(people_doc)
+        st = self.read_state()
+        st["files"][PRIVATE_REPO]["people.json"] = people_b64
+        self.write_state(st)
+
+        verified_lits = [
+            {"person": "person-ada", "literals": ["Synthetic Ada", "+1 555 0100"]},
+            {"person": "person-bo", "literals": ["Synthetic Bo", "bo@example.com", "synthetic_bo"]},
+            {"person": "person-fw", "literals": ["Synthetic Fw", "＋１ ５５５－０１９９"]},
+        ]
+        pf = {"repository": PRIVATE_REPO, "path": "people.json", "blob": people_blob, "verified": 3}
+
+        refused_cases = [
+            ("fullwidth-space", "What goes wrong: ５５５ ０１００ に電話しても出力が失敗する。", "person-literal"),
+            ("fullwidth-no-separator", "What goes wrong: ５５５０１００に電話しても出力が失敗する。", "person-literal"),
+            ("fullwidth-hyphen", "電話５５５－０１００まで連絡ください。", "person-literal"),
+            ("fullwidth-ideographic-space", "電話５５５\u3000０１００まで連絡ください。", "person-literal"),
+            ("fullwidth-plus-parens", "電話＋１（５５５）０１００まで連絡ください。", "person-literal"),
+            ("arabic-indic-digits", "What goes wrong: ٥٥٥ ٠١٠٠ reported export failure.", "person-literal"),
+            ("ascii-in-japanese-no-space", "電話555-0100まで連絡ください。", "person-literal"),
+            ("fullwidth-verified-ascii-draft", "What goes wrong: 555-0199 reported export failure.", "person-literal"),
+            ("unverified-fullwidth-space", "What goes wrong: ０９０ １２３４ ５６７８ に電話しても出力が失敗する。", "T3"),
+            ("unverified-fullwidth-hyphen", "What goes wrong: ０９０－１２３４－５６７８ に電話しても出力が失敗する。", "T3"),
+        ]
+        for idx, (label, body, expected_rule) in enumerate(refused_cases, 1):
+            with self.subTest(case=label):
+                st_sub = self.read_state()
+                st_sub["issues"][PROJECT_REPO] = []
+                self.write_state(st_sub)
+                bug = base_bug_item(
+                    people_blob,
+                    item=f"item-r8-{label}",
+                    verified_literals=verified_lits,
+                    people_file=pf,
+                )
+                bug["draft"] = dict(bug["draft"], title=f"Export fails in unicode phone case {idx}", body=body)
+                proc, recs = self.run_filer(bug)
+                self.assertEqual(proc.returncode, 7, f"{label}: expected exit 7, got {proc.returncode}: {recs}")
+                self.assertEqual(recs[0]["result"], {
+                    "outcome": "refused",
+                    "refusal": {"rule": expected_rule, "field": "body", "line": 1},
+                })
+                self.assertEqual(self.read_state()["issues"][PROJECT_REPO], [])
+
+        st_clean = self.read_state()
+        st_clean["issues"][PROJECT_REPO] = []
+        self.write_state(st_clean)
+
+        clean_bug = base_bug_item(
+            people_blob,
+            item="item-r8-clean",
+            verified_literals=verified_lits,
+            people_file=pf,
+            draft={
+                "title": "Export button failed on version 1.2.3.4567",
+                "body": "What goes wrong: export failed on 2031-01-04 for token id_5550100.\n\nWhat was expected: clean output.",
+                "labels": ["from-a-user"],
+            },
+        )
+        p_ok, r_ok = self.run_filer(clean_bug)
+        self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+        self.assertEqual(r_ok[0]["result"], {"outcome": "passed"})
+        self.assertEqual(r_ok[1]["outcome"], "filed")
+        self.assertEqual(len(self.read_state()["issues"][PROJECT_REPO]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
