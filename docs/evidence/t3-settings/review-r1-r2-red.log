@@ -1,0 +1,201 @@
+$ cd t3 && T3_REQUIRE_BROWSER=1 node --test board/settings.test.ts board/settings.browser.test.ts   # tests of review findings R1 and R2, before the fix
+✔ the view shows the mock's four parts in order, one value per row, then each listed card in its order (1658.502422ms)
+✔ the reviewer dropdown greys out the builder's family with the reason, and reserved accounts appear in no dropdown (7.059594ms)
+✖ an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick (1.955867ms)
+✔ unreadable settings, usage or busy counts show unavailable, never zero or a default (2.442665ms)
+✔ a role option writes the chosen choice and keeps the role's saved fallback (1.304999ms)
+✔ the route client sends the page token and the words unchanged, and turns failed reads into unavailable (8.45199ms)
+✔ every value from the settings file and usage reading is escaped (0.896554ms)
+✔ the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view (1.007286ms)
+✔ at 390 and 1440 px the Settings view fits, reads large, writes with a tap, undoes, and asks Wiz (2861.338226ms)
+✖ a Builder write to another family moves the Reviewer's greying and its reason to that family, with no reload (712.592472ms)
+✖ an Undo of a Builder write puts the Reviewer's greying and its reason back (458.286121ms)
+✖ a first Builder pick greys its family with the reason, and an Undo back to not set clears both (484.006142ms)
+✔ the view shows the mock's four parts in order, one value per row, then each listed card in its order (13.585336ms)
+✔ the reviewer dropdown greys out the builder's family with the reason, and reserved accounts appear in no dropdown (1.652051ms)
+✖ an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick (1.287258ms)
+✔ unreadable settings, usage or busy counts show unavailable, never zero or a default (1.200292ms)
+✔ a role option writes the chosen choice and keeps the role's saved fallback (1.298104ms)
+✔ the route client sends the page token and the words unchanged, and turns failed reads into unavailable (27.302704ms)
+✔ every value from the settings file and usage reading is escaped (0.726241ms)
+✔ the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view (0.726211ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 15
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7030.034667
+
+✖ failing tests:
+
+test at board/settings.test.ts:134:1
+✖ an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick (1.955867ms)
+  AssertionError [ERR_ASSERTION]: a local:claude-code:<label> lane is the account's meter
+      at TestContext.<anonymous> (<checkout>/t3/board/settings.test.ts:140:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    expected: /<option[^>]*selected[^>]*>claude-opus-5-5 · medium · work · Weekly 39%<\/option>/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at board/settings.browser.test.ts:247:1
+✖ a Builder write to another family moves the Reviewer's greying and its reason to that family, with no reload (712.592472ms)
+  AssertionError [ERR_ASSERTION]: GPT choices are greyed and Claude choices are open once the Builder is GPT
+  + actual - expected
+  
+    [
+      {
+        greyed: false,
+        label: 'waits'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · high · work · Weekly 39%'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · high · personal · signed out · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · high · personal · signed out'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · medium · work · Weekly 39% · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · medium · work · Weekly 39%'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · medium · personal · signed out · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · medium · personal · signed out'
+      },
+      {
+  +     greyed: false,
+  +     label: 'gpt-6.2-sol · medium · codex-work · meter unavailable'
+  -     greyed: true,
+  -     label: 'gpt-6.2-sol · medium · codex-work · meter unavailable · same family as the Builder'
+      }
+    ]
+  
+      at TestContext.<anonymous> (<checkout>/t3/board/settings.browser.test.ts:252:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ { label: 'waits', greyed: false }, { label: 'claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · high · personal · signed out · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · medium · work · Weekly 39% · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · medium · personal · signed out · same family as the Builder', greyed: true }, { label: 'gpt-6.2-sol · medium · codex-work · meter unavailable', greyed: false } ],
+    expected: [ { label: 'waits', greyed: false }, { label: 'claude-opus-5-5 · high · work · Weekly 39%', greyed: false }, { label: 'claude-opus-5-5 · high · personal · signed out', greyed: false }, { label: 'claude-opus-5-5 · medium · work · Weekly 39%', greyed: false }, { label: 'claude-opus-5-5 · medium · personal · signed out', greyed: false }, { label: 'gpt-6.2-sol · medium · codex-work · meter unavailable · same family as the Builder', greyed: true } ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at board/settings.browser.test.ts:264:1
+✖ an Undo of a Builder write puts the Reviewer's greying and its reason back (458.286121ms)
+  AssertionError [ERR_ASSERTION]: the write moved the greying to GPT
+  + actual - expected
+  
+    [
+      {
+        greyed: false,
+        label: 'waits'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · high · work · Weekly 39%'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · high · personal · signed out · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · high · personal · signed out'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · medium · work · Weekly 39% · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · medium · work · Weekly 39%'
+      },
+      {
+  +     greyed: true,
+  +     label: 'claude-opus-5-5 · medium · personal · signed out · same family as the Builder'
+  -     greyed: false,
+  -     label: 'claude-opus-5-5 · medium · personal · signed out'
+      },
+      {
+  +     greyed: false,
+  +     label: 'gpt-6.2-sol · medium · codex-work · meter unavailable'
+  -     greyed: true,
+  -     label: 'gpt-6.2-sol · medium · codex-work · meter unavailable · same family as the Builder'
+      }
+    ]
+  
+      at TestContext.<anonymous> (<checkout>/t3/board/settings.browser.test.ts:267:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ { label: 'waits', greyed: false }, { label: 'claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · high · personal · signed out · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · medium · work · Weekly 39% · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · medium · personal · signed out · same family as the Builder', greyed: true }, { label: 'gpt-6.2-sol · medium · codex-work · meter unavailable', greyed: false } ],
+    expected: [ { label: 'waits', greyed: false }, { label: 'claude-opus-5-5 · high · work · Weekly 39%', greyed: false }, { label: 'claude-opus-5-5 · high · personal · signed out', greyed: false }, { label: 'claude-opus-5-5 · medium · work · Weekly 39%', greyed: false }, { label: 'claude-opus-5-5 · medium · personal · signed out', greyed: false }, { label: 'gpt-6.2-sol · medium · codex-work · meter unavailable · same family as the Builder', greyed: true } ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at board/settings.browser.test.ts:276:1
+✖ a first Builder pick greys its family with the reason, and an Undo back to not set clears both (484.006142ms)
+  AssertionError [ERR_ASSERTION]: the first Builder pick greys its family
+  + actual - expected
+  
+    [
+      {
+        greyed: false,
+        label: 'waits'
+      },
+      {
+  +     greyed: false,
+  +     label: 'claude-opus-5-5 · high · work · Weekly 39%'
+  -     greyed: true,
+  -     label: 'claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder'
+      },
+      {
+  +     greyed: false,
+  +     label: 'claude-opus-5-5 · high · personal · signed out'
+  -     greyed: true,
+  -     label: 'claude-opus-5-5 · high · personal · signed out · same family as the Builder'
+      },
+      {
+        greyed: false,
+        label: 'gpt-6.2-sol · medium · codex-work · meter unavailable'
+      }
+  
+      at TestContext.<anonymous> (<checkout>/t3/board/settings.browser.test.ts:287:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ { label: 'waits', greyed: false }, { label: 'claude-opus-5-5 · high · work · Weekly 39%', greyed: false }, { label: 'claude-opus-5-5 · high · personal · signed out', greyed: false }, { label: 'gpt-6.2-sol · medium · codex-work · meter unavailable', greyed: false } ],
+    expected: [ { label: 'waits', greyed: false }, { label: 'claude-opus-5-5 · high · work · Weekly 39% · same family as the Builder', greyed: true }, { label: 'claude-opus-5-5 · high · personal · signed out · same family as the Builder', greyed: true }, { label: 'gpt-6.2-sol · medium · codex-work · meter unavailable', greyed: false } ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at board/settings.test.ts:134:1
+✖ an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick (1.287258ms)
+  AssertionError [ERR_ASSERTION]: a local:claude-code:<label> lane is the account's meter
+      at TestContext.<anonymous> (<checkout>/t3/board/settings.test.ts:140:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    expected: /<option[^>]*selected[^>]*>claude-opus-5-5 · medium · work · Weekly 39%<\/option>/,
+    operator: 'match',
+    diff: 'simple'
+  }

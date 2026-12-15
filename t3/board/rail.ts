@@ -48,15 +48,22 @@ const icons: Record<ViewKey, string> = {
   agents: icon(`<rect x="3" y="5.5" width="10" height="7.5" rx="2"/><path d="M8 5.5V3M6.25 9v.5M9.75 9v.5"/>`),
   usage: icon(`<path d="M3 13h10M4.5 10V8m3.5 2V4m3.5 6V6"/>`),
 };
+// The Settings tab (ST6b): shown after the views when the page mounts the Settings view.
+export const settingsTab = { key: "settings", label: "Settings" } as const;
+const settingsIcon = icon(`<circle cx="8" cy="8" r="2"/><path d="M8 2.5v1.5M8 12v1.5M2.5 8H4M12 8h1.5M4.1 4.1l1.06 1.06M10.84 10.84l1.06 1.06M4.1 11.9l1.06-1.06M10.84 5.16l1.06-1.06"/>`);
 const outIcon = icon(`<path d="M6.5 3.5h6v6M12.5 3.5 5 11"/>`, "out");
 
 const badge = (n: number | null) =>
   `<span class="badge" data-badge="needs-you"${n && n > 0 ? "" : " hidden"}><b>${n ?? ""}</b><span class="sr"> need you</span></span>`;
 
-export function renderRail(options: { pins?: readonly Pin[]; needsYouCount: number | null; current: ViewKey | null; agents?: boolean; usage?: boolean }): string {
+export function renderRail(options: { pins?: readonly Pin[]; needsYouCount: number | null; current: ViewKey | typeof settingsTab.key | null; agents?: boolean; usage?: boolean; settings?: boolean }): string {
   const tabs = availableViews.filter((view) => !("deferred" in view) || options[view.key] === true).map(({ key, label }) =>
     `<a class="tab" href="#view-${key}" data-view="${key}"${options.current === key ? ` aria-current="page"` : ""}>`
     + `${icons[key]}<span class="label">${label}</span>${key === "needs-you" ? badge(options.needsYouCount) : ""}</a>`);
+  if (options.settings === true) {
+    tabs.push(`<a class="tab" href="#view-settings" data-view="settings"${options.current === settingsTab.key ? ` aria-current="page"` : ""}>`
+      + `${settingsIcon}<span class="label">${settingsTab.label}</span></a>`);
+  }
   const pins = pinLinks(options.pins, true);
   return `<nav class="rail" aria-label="Board views">${tabs.join("")}${pins.length > 0 ? `<hr class="rail-rule">${pins.join("")}` : ""}</nav>`;
 }

@@ -1,0 +1,30 @@
+$ cd t3 && T3_REQUIRE_BROWSER=1 node --test board/settings.test.ts board/settings.browser.test.ts   # the same tests of review findings R1 and R2, after the fix
+✔ the view shows the mock's four parts in order, one value per row, then each listed card in its order (313.587813ms)
+✔ the reviewer dropdown greys out the builder's family with the reason, and reserved accounts appear in no dropdown (2.635413ms)
+✔ an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick (5.322864ms)
+✔ unreadable settings, usage or busy counts show unavailable, never zero or a default (1.345924ms)
+✔ a role option writes the chosen choice and keeps the role's saved fallback (1.364853ms)
+✔ the route client sends the page token and the words unchanged, and turns failed reads into unavailable (9.65579ms)
+✔ every value from the settings file and usage reading is escaped (0.783999ms)
+✔ the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view (0.808806ms)
+✔ at 390 and 1440 px the Settings view fits, reads large, writes with a tap, undoes, and asks Wiz (1910.819844ms)
+✔ a Builder write to another family moves the Reviewer's greying and its reason to that family, with no reload (570.559236ms)
+✔ an Undo of a Builder write puts the Reviewer's greying and its reason back (626.201419ms)
+✔ a first Builder pick greys its family with the reason, and an Undo back to not set clears both (594.939403ms)
+✔ a Builder write never opens a Reviewer choice that is closed for another reason (530.025684ms)
+✔ the view shows the mock's four parts in order, one value per row, then each listed card in its order (8.384683ms)
+✔ the reviewer dropdown greys out the builder's family with the reason, and reserved accounts appear in no dropdown (1.076179ms)
+✔ an account's meter reads the lane the usage command names with the settings harness id, and a duplicate never changes the pick (3.394796ms)
+✔ unreadable settings, usage or busy counts show unavailable, never zero or a default (1.120886ms)
+✔ a role option writes the chosen choice and keeps the role's saved fallback (0.764229ms)
+✔ the route client sends the page token and the words unchanged, and turns failed reads into unavailable (25.701392ms)
+✔ every value from the settings file and usage reading is escaped (1.199244ms)
+✔ the rail's Settings tab follows the views, is current on Settings, and stays off until a page mounts the view (0.651069ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5232.226215

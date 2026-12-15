@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+script = Path(__file__).resolve().with_name("filer.py")
+command = [sys.executable, "-I", str(script), *sys.argv[1:]]
+try:
+    os.execv(command[0], command)
+except OSError:
+    print("The customer loop filer could not start.", file=sys.stderr)
+    sys.exit(1)

@@ -1,0 +1,9 @@
+{
+  "schema": "openwiz.context-engine.v1",
+  "kind": "connector-manifest",
+  "id": "linkedin",
+  "source": "linkedin",
+  "scopes": [],
+  "default": "off",
+  "requirements": {"account": "The owner's own browser, signed in to LinkedIn by the owner", "plan": "none"}
+}
