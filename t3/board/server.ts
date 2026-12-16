@@ -406,7 +406,8 @@ export async function readSettingsBody(request: IncomingMessage, limit = MAX_SET
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of request) {
+  // Leaving the default iterator early destroys and detaches the request; keep it so the route can still send its 413.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buf = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array);
     total += buf.length;
     if (total > limit) {
