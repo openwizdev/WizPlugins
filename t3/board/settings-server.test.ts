@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SETTINGS_SHOW_FIXTURE } from "./fake-settings-server.ts";
-import { BoardState, parseArgs, serve } from "./server.ts";
+import { BoardState, BodyTooLargeError, parseArgs, readSettingsBody, serve } from "./server.ts";
 import { SETTINGS_CLI_SCHEMA as schema, SETTINGS_PAGE_TOKEN_HEADER, SETTINGS_ROUTES as routes } from "./settings-api.ts";
 
 const changed = { schema, kind: "changed", version: 2, changes: [{ path: "telemetry", old: false, new: true }] };
@@ -79,10 +79,15 @@ else process.exit(2);
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const call = (path: string, method = "GET", body?: unknown, token?: string, localAddress?: string) =>
+  const call = (path: string, method = "GET", body?: unknown, token?: string, localAddress?: string,
+    extraHeaders: Record<string, string> = {}) =>
     new Promise<{ status: number; text: string }>((ok, fail) => {
       const req = request({ port: address.port, host: "127.0.0.1", localAddress, path, method,
-        headers: { ...(token === undefined ? {} : { [SETTINGS_PAGE_TOKEN_HEADER]: token }), "content-type": "application/json" },
+        headers: {
+          ...(token === undefined ? {} : { [SETTINGS_PAGE_TOKEN_HEADER]: token }),
+          "content-type": "application/json",
+          ...extraHeaders,
+        },
       }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -106,7 +111,7 @@ else process.exit(2);
     });
     return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   };
-  return { home, original, call, pageToken, calls, saved: () => readFile(join(home, ".openwiz/settings.json"), "utf8") };
+  return { home, original, address, call, pageToken, calls, saved: () => readFile(join(home, ".openwiz/settings.json"), "utf8") };
 }
 
 test("Settings routes preserve CLI answers and set and undo run in the home checkout", async (t) => {
@@ -214,4 +219,85 @@ test("a failed read and a refused write keep the original settings for a safe re
   const retry = await f.call(routes.set.path, "POST", { path: "telemetry", value: true }, token);
   assert.deepEqual(JSON.parse(retry.text), changed);
   assert.equal(JSON.parse(await f.saved()).telemetry, true);
+});
+
+test("oversized settings write requests are refused with 413 before dispatch", async (t) => {
+  const f = await fixture(t);
+  const token = await f.pageToken();
+  const oversized = JSON.stringify({ words: "x".repeat(70 * 1024) });
+  const declared = await f.call(routes.askWiz.path, "POST", oversized, token, undefined,
+    { "content-length": String(Buffer.byteLength(oversized)) });
+  assert.equal(declared.status, 413);
+  assert.equal(JSON.parse(declared.text).kind, "refused");
+
+  const chunked = await f.call(routes.askWiz.path, "POST", oversized, token, undefined,
+    { "transfer-encoding": "chunked" });
+  assert.equal(chunked.status, 413);
+  assert.equal(JSON.parse(chunked.text).kind, "refused");
+  assert.equal(await f.saved(), f.original);
+  assert.deepEqual(await f.calls(), []);
+});
+
+test("an unfinished oversized upload still gets the 413 refusal with Connection: close", async (t) => {
+  const f = await fixture(t);
+  const token = await f.pageToken();
+  const address = f.address;
+  // Write more than the limit, then never end the request: the server must answer before the upload finishes.
+  const unfinished = (headers: Record<string, string>) =>
+    new Promise<{ status: number; connection: string | undefined; text: string }>((ok, fail) => {
+      const req = request({ port: address.port, host: "127.0.0.1", path: routes.askWiz.path, method: "POST",
+        headers: { [SETTINGS_PAGE_TOKEN_HEADER]: token, "content-type": "application/json", ...headers },
+      }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("error", fail);
+        res.on("end", () => {
+          ok({ status: res.statusCode!, connection: res.headers.connection, text: Buffer.concat(chunks).toString("utf8") });
+          req.destroy();
+        });
+      });
+      req.on("error", fail);
+      req.write("x".repeat(70 * 1024));
+    });
+
+  const chunked = await unfinished({ "transfer-encoding": "chunked" });
+  assert.equal(chunked.status, 413);
+  assert.equal(chunked.connection, "close");
+  assert.equal(JSON.parse(chunked.text).kind, "refused");
+
+  const declared = await unfinished({ "content-length": String(1024 * 1024) });
+  assert.equal(declared.status, 413);
+  assert.equal(declared.connection, "close");
+  assert.equal(JSON.parse(declared.text).kind, "refused");
+
+  assert.equal(await f.saved(), f.original);
+  assert.deepEqual(await f.calls(), []);
+});
+
+test("the bounded reader refuses an oversized stream without destroying the request it must answer", async (t) => {
+  const seen: { error: unknown; destroyed: boolean; aborted: boolean; attached: boolean }[] = [];
+  const server = createServer(async (req, res) => {
+    let aborted = false;
+    req.on("aborted", () => { aborted = true; });
+    const error = await readSettingsBody(req, 1024).then(() => null, (e: unknown) => e);
+    seen.push({ error, destroyed: req.destroyed, aborted, attached: req.socket !== null });
+    res.writeHead(413, { connection: "close" });
+    res.end("{}");
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const status = await new Promise<number>((ok, fail) => {
+    const req = request({ port: address.port, host: "127.0.0.1", method: "POST", headers: { "transfer-encoding": "chunked" } },
+      (res) => { res.resume(); res.on("end", () => { ok(res.statusCode!); req.destroy(); }); });
+    req.on("error", fail);
+    req.write("x".repeat(4096));
+  });
+  assert.equal(status, 413);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].error instanceof BodyTooLargeError);
+  assert.deepEqual({ destroyed: seen[0].destroyed, aborted: seen[0].aborted, attached: seen[0].attached },
+    { destroyed: false, aborted: false, attached: true }, "the refused request keeps its socket for the 413 reply");
 });
