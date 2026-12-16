@@ -393,9 +393,9 @@ function representableJson(value: unknown): boolean {
 const MAX_SETTINGS_BODY_BYTES = 64 * 1024;
 const BOARD_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-class BodyTooLargeError extends Error {}
+export class BodyTooLargeError extends Error {}
 
-async function readSettingsBody(request: IncomingMessage, limit = MAX_SETTINGS_BODY_BYTES): Promise<string> {
+export async function readSettingsBody(request: IncomingMessage, limit = MAX_SETTINGS_BODY_BYTES): Promise<string> {
   const header = request.headers["content-length"];
   if (typeof header === "string") {
     const declared = Number(header);
