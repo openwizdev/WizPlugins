@@ -273,7 +273,6 @@ class AdeCheckTests(unittest.TestCase):
                 chk_ok = run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out))
                 self.assertEqual(chk_ok.returncode, 0, chk_ok.stdout + chk_ok.stderr)
 
-                # Dirty edit to a tracked file must fail pinned --check-matrix and --write-matrix
                 orig_md = (spaced / 'skills' / 'grill' / 'SKILL.md').read_text(encoding='utf-8')
                 (spaced / 'skills' / 'grill' / 'SKILL.md').write_text(
                     '---\nname: grill\ndescription: "Edited locally."\n---\n',
@@ -284,16 +283,13 @@ class AdeCheckTests(unittest.TestCase):
                 self.assertEqual(matrix_out.read_text(encoding='utf-8'), text)
                 (spaced / 'skills' / 'grill' / 'SKILL.md').write_text(orig_md, encoding='utf-8')
 
-                # Wrong pinned commit SHA must fail --check-matrix
                 wrong_pin = write_parity_for_commit(base / 'wrong-parity.json', '0' * 40)
                 self.assertEqual(run_check(str(spaced), '--parity', str(wrong_pin), '--check-matrix', str(matrix_out)).returncode, 1)
 
-                # Untracked file inside checkout must fail --check-matrix
                 (spaced / 'untracked.txt').write_text('extra\n', encoding='utf-8')
                 self.assertEqual(run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out)).returncode, 1)
                 (spaced / 'untracked.txt').unlink()
 
-                # Drifted PARITY.md must fail --check-matrix
                 matrix_out.write_text('stale\n', encoding='utf-8')
                 self.assertEqual(run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out)).returncode, 1)
 
@@ -325,14 +321,12 @@ class AdeCheckTests(unittest.TestCase):
                 outside.mkdir()
                 (outside / 'openai.yaml').write_text('interface:\n  display_name: "grill"\n', encoding='utf-8')
 
-                # 1. Symlinked agents/ parent directory (reported R2 break)
                 t_agents = make_fixture(base / 'sym-agents', missing_openai=('grill',))
                 (t_agents / 'skills' / 'grill' / 'agents').symlink_to(outside)
                 res_agents = run_check(str(t_agents))
                 self.assertEqual(res_agents.returncode, 1, res_agents.stdout + res_agents.stderr)
                 self.assertIn('symlink', res_agents.stderr.lower())
 
-                # 2. Symlinked skills/ root directory
                 real_skills = make_fixture(base / 'real-skills')
                 t_root = base / 'sym-root'
                 t_root.mkdir()
@@ -347,12 +341,10 @@ class AdeCheckTests(unittest.TestCase):
                 self.assertEqual(res_root.returncode, 1, res_root.stdout + res_root.stderr)
                 self.assertIn('symlink', res_root.stderr.lower())
 
-                # 3. Symlinked top-level skill folder
                 t_skill = make_fixture(base / 'sym-skill')
                 (t_skill / 'skills' / 'link-skill').symlink_to(outside)
                 self.assertEqual(run_check(str(t_skill)).returncode, 1)
 
-                # 4. Symlinked .claude-plugin dir and .cursor-plugin/plugin.json file
                 t_claude = make_fixture(base / 'sym-claude')
                 real_claude_json = (t_claude / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8')
                 (t_claude / '.claude-plugin' / 'plugin.json').unlink()
@@ -371,7 +363,6 @@ class AdeCheckTests(unittest.TestCase):
                 (t_cursor / '.cursor-plugin' / 'plugin.json').symlink_to(ext_k)
                 self.assertEqual(run_check(str(t_cursor)).returncode, 1)
 
-                # 5. Missing --write-matrix parent directory fails cleanly (no traceback)
                 ok = make_fixture(base / 'ok')
                 commit = init_git_fixture(ok)
                 parity_pin = write_parity_for_commit(base / 'ok-parity.json', commit)
