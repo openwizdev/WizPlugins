@@ -55,6 +55,30 @@ def make_fixture(root, skills=('install', 'grill'), *, claude_skills=None, curso
     return root
 
 
+def init_git_fixture(root):
+    root = Path(root)
+    env = {
+        'PATH': '/usr/local/bin:/usr/bin:/bin',
+        'GIT_AUTHOR_NAME': 'synthetic',
+        'GIT_AUTHOR_EMAIL': 'synthetic@users.noreply.github.com',
+        'GIT_COMMITTER_NAME': 'synthetic',
+        'GIT_COMMITTER_EMAIL': 'synthetic@users.noreply.github.com',
+        'GIT_CONFIG_NOSYSTEM': '1',
+        'GIT_CONFIG_GLOBAL': '/dev/null',
+    }
+    subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
+    subprocess.run(['git', 'add', '.'], cwd=root, env=env, check=True)
+    subprocess.run(['git', 'commit', '-q', '-m', 'seed'], cwd=root, env=env, check=True)
+    return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, env=env, text=True).strip()
+
+
+def write_parity_for_commit(path, commit):
+    data = json.loads(PARITY.read_text(encoding='utf-8'))
+    data['commit'] = commit
+    Path(path).write_text(json.dumps(data), encoding='utf-8')
+    return Path(path)
+
+
 def run_check(*args):
     return subprocess.run(
         [sys.executable, '-I', '-B', str(CHECK), *args],
@@ -107,6 +131,43 @@ class AdeCheckTests(unittest.TestCase):
                 res_empty = run_check(str(empty_tree))
                 self.assertEqual(res_empty.returncode, 1, res_empty.stdout + res_empty.stderr)
                 self.assertIn('grill', res_empty.stderr)
+
+    def test_frontmatter_yaml_scalars_comments_and_quotes(self):
+        with self.subTest('catches: non-string YAML scalars, comment-only values or malformed quotes passing discovery (R1)'):
+            self.assertTrue(CHECK.is_file(), 'missing ade/check.py')
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                bad_cases = {
+                    'bool-true': '---\nname: grill\ndescription: true\n---\n',
+                    'bool-false': '---\nname: grill\ndescription: false\n---\n',
+                    'null-word': '---\nname: grill\ndescription: null\n---\n',
+                    'tilde-null': '---\nname: grill\ndescription: ~\n---\n',
+                    'number-int': '---\nname: grill\ndescription: 123\n---\n',
+                    'number-float': '---\nname: grill\ndescription: 3.14\n---\n',
+                    'comment-only': '---\nname: grill\ndescription: # just a comment\n---\n',
+                    'flow-list': '---\nname: grill\ndescription: [a, b]\n---\n',
+                    'flow-map': '---\nname: grill\ndescription: {a: b}\n---\n',
+                    'unterminated-quote': '---\nname: grill\ndescription: "unterminated\n---\n',
+                    'trailing-after-quote': '---\nname: grill\ndescription: "ok" junk\n---\n',
+                    'unquoted-colon': '---\nname: grill\ndescription: bad: colon\n---\n',
+                    'non-str-name': '---\nname: true\ndescription: valid text\n---\n',
+                }
+                for label, raw in bad_cases.items():
+                    tree = make_fixture(base / label, raw_skill_md={'grill': raw})
+                    res = run_check(str(tree))
+                    self.assertEqual(res.returncode, 1, f'{label} should fail: {res.stdout} {res.stderr}')
+
+                good_cases = {
+                    'quoted-bool': '---\nname: grill\ndescription: "true"\n---\n',
+                    'single-quoted': "---\nname: grill\ndescription: 'It''s a valid: description'\n---\n",
+                    'quoted-comment': '---\nname: grill\ndescription: "valid text" # trailing comment\n---\n',
+                    'plain-comment': '---\nname: grill\ndescription: valid plain text # inline comment\n---\n',
+                    'digit-prefix-str': '---\nname: grill\ndescription: 30-second fleet guide\n---\n',
+                }
+                for label, raw in good_cases.items():
+                    tree = make_fixture(base / label, raw_skill_md={'grill': raw})
+                    res = run_check(str(tree))
+                    self.assertEqual(res.returncode, 0, f'{label} should pass: {res.stdout} {res.stderr}')
 
     def test_frontmatter_name_and_yaml_guards(self):
         with self.subTest('catches: invalid, mismatched, over-64-char or duplicate-key SKILL.md frontmatter'):
@@ -175,34 +236,67 @@ class AdeCheckTests(unittest.TestCase):
                 )
                 self.assertEqual(run_check(str(dup_json)).returncode, 1)
 
-    def test_parity_file_matrix_and_cli_boundaries(self):
-        with self.subTest('catches: invalid parity.json, drifted PARITY.md, unsafe overwrite or quoting bugs'):
+    def test_parity_file_matrix_provenance_and_cli_boundaries(self):
+        with self.subTest('catches: unverified checkout confirming pinned matrix, drifted PARITY.md, unsafe overwrite or quoting bugs (R3)'):
             self.assertTrue(CHECK.is_file(), 'missing ade/check.py')
             self.assertTrue(PARITY.is_file(), 'missing ade/parity.json')
             self.assertTrue(MATRIX.is_file(), 'missing ade/PARITY.md')
             with tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
                 spaced = make_fixture(base / "wiz 'skills' tree")
+                unverified_res = run_check(str(spaced))
+                self.assertEqual(unverified_res.returncode, 0, unverified_res.stdout + unverified_res.stderr)
+                self.assertIn('unverified', unverified_res.stdout)
+                self.assertNotIn('openwizdev/WizSkills@v0.7.0', unverified_res.stdout)
+
                 matrix_out = base / 'PARITY.md'
+                sentinel = 'keep-existing-matrix\n'
+                matrix_out.write_text(sentinel, encoding='utf-8')
+                self.assertEqual(run_check(str(spaced), '--write-matrix', str(matrix_out)).returncode, 1)
+                self.assertEqual(matrix_out.read_text(encoding='utf-8'), sentinel)
+                self.assertEqual(run_check(str(spaced), '--check-matrix', str(matrix_out)).returncode, 1)
+
+                commit = init_git_fixture(spaced)
+                parity_pin = write_parity_for_commit(base / 'parity.json', commit)
                 existing_other = base / 'keep.txt'
                 existing_other.write_text('untouched\n', encoding='utf-8')
 
-                res = run_check(str(spaced), '--write-matrix', str(matrix_out))
+                res = run_check(str(spaced), '--parity', str(parity_pin), '--write-matrix', str(matrix_out))
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertEqual(res.stderr, '')
+                self.assertIn('openwizdev/WizSkills@v0.7.0', res.stdout)
                 text = matrix_out.read_text(encoding='utf-8')
                 self.assertIn('✓', text)
                 self.assertNotIn('✗', text)
                 self.assertEqual(existing_other.read_text(encoding='utf-8'), 'untouched\n')
 
-                chk_ok = run_check(str(spaced), '--check-matrix', str(matrix_out))
+                chk_ok = run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out))
                 self.assertEqual(chk_ok.returncode, 0, chk_ok.stdout + chk_ok.stderr)
 
-                matrix_out.write_text('stale\n', encoding='utf-8')
-                chk_bad = run_check(str(spaced), '--check-matrix', str(matrix_out))
-                self.assertEqual(chk_bad.returncode, 1)
+                # Dirty edit to a tracked file must fail pinned --check-matrix and --write-matrix
+                orig_md = (spaced / 'skills' / 'grill' / 'SKILL.md').read_text(encoding='utf-8')
+                (spaced / 'skills' / 'grill' / 'SKILL.md').write_text(
+                    '---\nname: grill\ndescription: "Edited locally."\n---\n',
+                    encoding='utf-8',
+                )
+                self.assertEqual(run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out)).returncode, 1)
+                self.assertEqual(run_check(str(spaced), '--parity', str(parity_pin), '--write-matrix', str(matrix_out)).returncode, 1)
+                self.assertEqual(matrix_out.read_text(encoding='utf-8'), text)
+                (spaced / 'skills' / 'grill' / 'SKILL.md').write_text(orig_md, encoding='utf-8')
 
-                sentinel = 'keep-existing-matrix\n'
+                # Wrong pinned commit SHA must fail --check-matrix
+                wrong_pin = write_parity_for_commit(base / 'wrong-parity.json', '0' * 40)
+                self.assertEqual(run_check(str(spaced), '--parity', str(wrong_pin), '--check-matrix', str(matrix_out)).returncode, 1)
+
+                # Untracked file inside checkout must fail --check-matrix
+                (spaced / 'untracked.txt').write_text('extra\n', encoding='utf-8')
+                self.assertEqual(run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out)).returncode, 1)
+                (spaced / 'untracked.txt').unlink()
+
+                # Drifted PARITY.md must fail --check-matrix
+                matrix_out.write_text('stale\n', encoding='utf-8')
+                self.assertEqual(run_check(str(spaced), '--parity', str(parity_pin), '--check-matrix', str(matrix_out)).returncode, 1)
+
                 matrix_out.write_text(sentinel, encoding='utf-8')
                 bad_parity = base / 'bad-parity.json'
                 bad_parity.write_text('{"schema": "bad"}', encoding='utf-8')
@@ -221,6 +315,70 @@ class AdeCheckTests(unittest.TestCase):
 
                 bad_flag = run_check('--no-such-flag')
                 self.assertEqual(bad_flag.returncode, 2)
+
+    def test_symlink_guards_on_all_path_components_and_unwritable_matrix(self):
+        with self.subTest('catches: symlinked skills root, agents parent, manifest dirs or files bypassing guard (R2)'):
+            self.assertTrue(CHECK.is_file(), 'missing ade/check.py')
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                outside = base / 'outside'
+                outside.mkdir()
+                (outside / 'openai.yaml').write_text('interface:\n  display_name: "grill"\n', encoding='utf-8')
+
+                # 1. Symlinked agents/ parent directory (reported R2 break)
+                t_agents = make_fixture(base / 'sym-agents', missing_openai=('grill',))
+                (t_agents / 'skills' / 'grill' / 'agents').symlink_to(outside)
+                res_agents = run_check(str(t_agents))
+                self.assertEqual(res_agents.returncode, 1, res_agents.stdout + res_agents.stderr)
+                self.assertIn('symlink', res_agents.stderr.lower())
+
+                # 2. Symlinked skills/ root directory
+                real_skills = make_fixture(base / 'real-skills')
+                t_root = base / 'sym-root'
+                t_root.mkdir()
+                (t_root / '.claude-plugin').mkdir()
+                (t_root / '.claude-plugin' / 'plugin.json').write_text(
+                    (real_skills / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'), encoding='utf-8')
+                (t_root / '.cursor-plugin').mkdir()
+                (t_root / '.cursor-plugin' / 'plugin.json').write_text(
+                    (real_skills / '.cursor-plugin' / 'plugin.json').read_text(encoding='utf-8'), encoding='utf-8')
+                (t_root / 'skills').symlink_to(real_skills / 'skills')
+                res_root = run_check(str(t_root))
+                self.assertEqual(res_root.returncode, 1, res_root.stdout + res_root.stderr)
+                self.assertIn('symlink', res_root.stderr.lower())
+
+                # 3. Symlinked top-level skill folder
+                t_skill = make_fixture(base / 'sym-skill')
+                (t_skill / 'skills' / 'link-skill').symlink_to(outside)
+                self.assertEqual(run_check(str(t_skill)).returncode, 1)
+
+                # 4. Symlinked .claude-plugin dir and .cursor-plugin/plugin.json file
+                t_claude = make_fixture(base / 'sym-claude')
+                real_claude_json = (t_claude / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8')
+                (t_claude / '.claude-plugin' / 'plugin.json').unlink()
+                (t_claude / '.claude-plugin').rmdir()
+                ext_c = base / 'ext-claude'
+                ext_c.mkdir()
+                (ext_c / 'plugin.json').write_text(real_claude_json, encoding='utf-8')
+                (t_claude / '.claude-plugin').symlink_to(ext_c)
+                self.assertEqual(run_check(str(t_claude)).returncode, 1)
+
+                t_cursor = make_fixture(base / 'sym-cursor')
+                real_cursor_json = (t_cursor / '.cursor-plugin' / 'plugin.json').read_text(encoding='utf-8')
+                (t_cursor / '.cursor-plugin' / 'plugin.json').unlink()
+                ext_k = base / 'ext-cursor.json'
+                ext_k.write_text(real_cursor_json, encoding='utf-8')
+                (t_cursor / '.cursor-plugin' / 'plugin.json').symlink_to(ext_k)
+                self.assertEqual(run_check(str(t_cursor)).returncode, 1)
+
+                # 5. Missing --write-matrix parent directory fails cleanly (no traceback)
+                ok = make_fixture(base / 'ok')
+                commit = init_git_fixture(ok)
+                parity_pin = write_parity_for_commit(base / 'ok-parity.json', commit)
+                res_dir = run_check(str(ok), '--parity', str(parity_pin), '--write-matrix', str(base / 'no-such-dir' / 'PARITY.md'))
+                self.assertEqual(res_dir.returncode, 1)
+                self.assertIn('ade-check:', res_dir.stderr)
+                self.assertNotIn('Traceback', res_dir.stderr)
 
     def test_workflow_is_read_only_and_pinned(self):
         with self.subTest('catches: ade.yml requesting write permission or unpinned actions'):
@@ -250,25 +408,6 @@ class AdeCheckTests(unittest.TestCase):
                 self.assertIn(name, matrix)
             self.assertIn('✓', matrix)
 
-
-    def test_symlink_and_unwritable_matrix_fail_closed(self):
-        with self.subTest('catches: symlinked skill folder or missing write-matrix parent passing or crashing'):
-            self.assertTrue(CHECK.is_file(), 'missing ade/check.py')
-            with tempfile.TemporaryDirectory() as tmp:
-                base = Path(tmp)
-                outside = base / 'outside'
-                outside.mkdir()
-                tree = make_fixture(base / 'sym')
-                (tree / 'skills' / 'link-skill').symlink_to(outside)
-                res_sym = run_check(str(tree))
-                self.assertEqual(res_sym.returncode, 1)
-                self.assertIn('symlink', res_sym.stderr)
-
-                ok = make_fixture(base / 'ok')
-                res_dir = run_check(str(ok), '--write-matrix', str(base / 'no-such-dir' / 'PARITY.md'))
-                self.assertEqual(res_dir.returncode, 1)
-                self.assertIn('ade-check:', res_dir.stderr)
-                self.assertNotIn('Traceback', res_dir.stderr)
 
 if __name__ == '__main__':
     unittest.main()
