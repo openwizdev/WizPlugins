@@ -1,0 +1,29 @@
+name: ADE parity
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ade-parity:
+    name: ade-parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openwizdev/WizSkills
+          ref: 3550755c983e6d6b6c7d05099099713e774ca200
+          path: .wizskills-check
+          persist-credentials: false
+      - run: python3 -I -B -m unittest discover -s ade -p 'test_*.py' -v
+      - run: python3 -I -B ade/check.py .wizskills-check --check-matrix ade/PARITY.md
