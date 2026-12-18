@@ -1,0 +1,11 @@
+{
+  "schema": "openwiz.ade-parity.v1",
+  "source": "openwizdev/WizSkills@v0.7.0",
+  "commit": "3550755c983e6d6b6c7d05099099713e774ca200",
+  "ades": [
+    {"id": "claude-code", "name": "Claude Code", "install_folder": "~/.claude/skills/<skill>/", "manifest": ".claude-plugin/plugin.json", "source": "openwizdev/WizSkills@v0.7.0"},
+    {"id": "cursor", "name": "Cursor", "install_folder": "~/.cursor/skills/<skill>/", "manifest": ".cursor-plugin/plugin.json", "source": "openwizdev/WizSkills@v0.7.0"},
+    {"id": "codex", "name": "Codex", "install_folder": "~/.codex/skills/<skill>/", "manifest": "skills/<skill>/agents/openai.yaml", "source": "openwizdev/WizSkills@v0.7.0"},
+    {"id": "opencode", "name": "OpenCode", "install_folder": "~/.config/opencode/skills/<skill>/", "manifest": "skills/<skill>/SKILL.md", "source": "openwizdev/WizSkills@v0.7.0"}
+  ]
+}
