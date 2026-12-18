@@ -251,5 +251,24 @@ class AdeCheckTests(unittest.TestCase):
             self.assertIn('✓', matrix)
 
 
+    def test_symlink_and_unwritable_matrix_fail_closed(self):
+        with self.subTest('catches: symlinked skill folder or missing write-matrix parent passing or crashing'):
+            self.assertTrue(CHECK.is_file(), 'missing ade/check.py')
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                outside = base / 'outside'
+                outside.mkdir()
+                tree = make_fixture(base / 'sym')
+                (tree / 'skills' / 'link-skill').symlink_to(outside)
+                res_sym = run_check(str(tree))
+                self.assertEqual(res_sym.returncode, 1)
+                self.assertIn('symlink', res_sym.stderr)
+
+                ok = make_fixture(base / 'ok')
+                res_dir = run_check(str(ok), '--write-matrix', str(base / 'no-such-dir' / 'PARITY.md'))
+                self.assertEqual(res_dir.returncode, 1)
+                self.assertIn('ade-check:', res_dir.stderr)
+                self.assertNotIn('Traceback', res_dir.stderr)
+
 if __name__ == '__main__':
     unittest.main()
